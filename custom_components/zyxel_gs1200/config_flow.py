@@ -18,11 +18,13 @@ from .zyxel_api import ZyxelGS1200Client, ZyxelGS1200Error
 
 _LOGGER = logging.getLogger(__name__)
 
+SCAN_INTERVAL_SCHEMA = vol.All(vol.Coerce(int), vol.Range(min=5, max=86400))
+
 STEP_USER_DATA_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_HOST): str,
         vol.Required(CONF_PASSWORD): str,
-        vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): int,
+        vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): SCAN_INTERVAL_SCHEMA,
     }
 )
 
@@ -93,7 +95,7 @@ class ZyxelGS1200OptionsFlow(config_entries.OptionsFlow):
                                 CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
                             ),
                         ),
-                    ): int,
+                    ): SCAN_INTERVAL_SCHEMA,
                 }
             ),
         )
