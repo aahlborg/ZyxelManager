@@ -73,6 +73,7 @@ ZyxelManager/
 │       ├── manifest.json        # Integration manifest
 │       ├── sensor.py            # Sensor platform
 │       └── zyxel_api.py         # API client for the switch
+├── hacs.json                    # HACS repository metadata
 ├── test_integration.py          # Unit tests
 ├── README.md                    # This file
 └── LICENSE                      # MIT license

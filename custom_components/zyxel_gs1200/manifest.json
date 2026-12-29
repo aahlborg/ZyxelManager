@@ -4,9 +4,10 @@
   "codeowners": [],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/ahlberg/ZyxelManager",
+  "documentation": "https://github.com/aahlborg/ZyxelManager",
   "integration_type": "device",
   "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/aahlborg/ZyxelManager/issues",
   "requirements": [],
   "version": "1.0.0"
 }
