@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,10 +17,8 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import ZyxelGS1200Coordinator
 from .const import DOMAIN
-from .zyxel_api import ZyxelGS1200Coordinator
-
-_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass
@@ -270,13 +267,16 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
 
         if self._data_source == "vlan":
             vlan_data = self.coordinator.data.get("VLAN_1Q_List_data.js", {})
-            if self._description.key == "pvids":
-                # pvids: list of PVID per port (index 8, 9 are the trunk
-                # pseudo-ports on the GS1200 and report 0).
+            if self._description.key.endswith("_pvid"):
+                # Per-port PVID: pvids is a list of PVID per port (index 8, 9
+                # are the trunk pseudo-ports on the GS1200 and report 0).
                 pvids = vlan_data.get("pvids", [])
                 if self._port_idx is not None and self._port_idx < len(pvids):
                     return pvids[self._port_idx]
-                return pvids
+                return None
+            if self._description.key == "pvids":
+                # Aggregate PVID sensor: return the full list as attributes.
+                return vlan_data.get("pvids", [])
             if self._description.key == "qvlans":
                 # qvlans: list of [vid, tagged_ports_bitmap, untagged_bitmap]
                 # e.g. ['1', '0xFF', '0x0'] = VLAN 1, ports 1-8 tagged, none untagged.

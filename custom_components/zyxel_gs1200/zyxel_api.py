@@ -175,12 +175,24 @@ class ZyxelGS1200Client:
                         },
                         timeout=aiohttp.ClientTimeout(total=15),
                     ) as resp:
+                        if resp.status != 200:
+                            raise ZyxelGS1200Error(
+                                f"Request to {url} returned HTTP {resp.status}"
+                            )
                         return await resp.text()
                 async with self._session.get(
                     url, headers=headers, timeout=aiohttp.ClientTimeout(total=15)
                 ) as resp:
+                    if resp.status != 200:
+                        raise ZyxelGS1200Error(
+                            f"Request to {url} returned HTTP {resp.status}"
+                        )
                     return await resp.text()
-            except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            except (
+                aiohttp.ClientError,
+                asyncio.TimeoutError,
+                ZyxelGS1200Error,
+            ) as err:
                 last_error = err
                 _LOGGER.debug(
                     "Request to %s failed (attempt %d): %s", url, attempt + 1, err
@@ -230,7 +242,7 @@ class ZyxelGS1200Client:
         if not self._token:
             return
         try:
-            await self._request("/logout.html")
+            await self._request("/logout.cgi")
         except ZyxelGS1200Error:
             pass
         self._token = None
