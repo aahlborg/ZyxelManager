@@ -267,8 +267,15 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
-        """Return if entity is available."""
-        return self.coordinator.last_update_success
+        """Return if entity is available.
+
+        Always True: when the switch cannot be reached (e.g. login is blocked
+        because the web UI holds the switch's only management session), the
+        sensors keep serving their last known value instead of flipping to
+        "unavailable". The failure is still reported via the coordinator's
+        logs and the ``stale`` attribute until a fetch succeeds again.
+        """
+        return True
 
     @property
     def native_value(self) -> Any:
@@ -338,6 +345,9 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
         attrs = {}
+        if not self.coordinator.last_update_success:
+            # The last fetch failed; the state shown is the last known value.
+            attrs["stale"] = True
         if self._data_source == "system" and self.coordinator.data:
             sys_data = self.coordinator.data.get("system_data.js", {})
             attrs["firmware_build_date"] = sys_data.get("sys_bld_date")

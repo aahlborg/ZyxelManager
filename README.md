@@ -49,6 +49,7 @@ The GS1200 series switches have no SNMP or REST API. This integration reads stat
 ### Important notes
 
 - **Single session**: The switch allows only ONE active management session. If you're logged into the web UI, the integration cannot log in until you log out. The integration automatically tries to release stale sessions via `/logout.html` and retries login for a few seconds.
+- **Last known value on failure**: If a fetch fails (e.g. login is blocked because the web UI holds the session), the sensors keep their last known values instead of becoming unavailable. They update again automatically once a fetch succeeds; while data is stale, the sensors carry a `stale: true` attribute.
 - **Login success detection**: Patch 3+ firmware (e.g. `V2.00(ABMF.x)C0`) signals a successful login by setting a `token` session cookie — the response body does not contain it. The client detects the cookie (and also handles the body-based signalling of pre-Patch-3 firmware).
 - **Flaky web server**: The switch's web server sometimes returns incomplete responses. The integration retries requests automatically.
 - **Read-only**: This integration only reads statistics; it does not modify switch configuration.
