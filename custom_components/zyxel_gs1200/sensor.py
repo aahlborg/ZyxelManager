@@ -11,7 +11,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfInformation, UnitOfTime
+from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -31,6 +31,32 @@ class SensorDescription:
     device_class: str | None = None
     state_class: str | None = None
     icon: str | None = None
+
+
+def _port_total_counter(
+    coordinator: ZyxelGS1200Coordinator, port_idx: int, direction: str
+) -> int | None:
+    """Cumulative frame counter for one port from the ``Stats`` rows.
+
+    Each row has 11 columns; per Zyxel's web UI (and confirmed on their
+    support forum), the frame totals are:
+
+    - TX frames = columns 1 + 2 + 3
+    - RX frames = columns 6 + 7 + 8 + 10
+
+    (Columns 0 and 4 are fixed constants ``65432`` / ``256``, and columns
+    5, 9 and 11 are unused.)
+    """
+    stats = coordinator.data.get("link_data.js", {}).get("Stats", [])
+    if port_idx >= len(stats):
+        return None
+    row = stats[port_idx]
+    try:
+        if direction == "tx":
+            return int(row[1]) + int(row[2]) + int(row[3])
+        return int(row[6]) + int(row[7]) + int(row[8]) + int(row[10])
+    except (ValueError, TypeError, IndexError):
+        return None
 
 
 # System sensors (from system_data.js)
@@ -178,10 +204,9 @@ async def async_setup_entry(
                 coordinator,
                 entry,
                 SensorDescription(
-                    key=f"port_{port_num}_rx_bytes",
+                    key=f"port_{port_num}_rx_packets",
                     name=f"Port {port_num} Received",
-                    unit=UnitOfInformation.BYTES,
-                    device_class=SensorDeviceClass.DATA_SIZE,
+                    unit="packets",
                     state_class=SensorStateClass.TOTAL_INCREASING,
                     icon="mdi:download",
                 ),
@@ -194,10 +219,9 @@ async def async_setup_entry(
                 coordinator,
                 entry,
                 SensorDescription(
-                    key=f"port_{port_num}_tx_bytes",
+                    key=f"port_{port_num}_tx_packets",
                     name=f"Port {port_num} Transmitted",
-                    unit=UnitOfInformation.BYTES,
-                    device_class=SensorDeviceClass.DATA_SIZE,
+                    unit="packets",
                     state_class=SensorStateClass.TOTAL_INCREASING,
                     icon="mdi:upload",
                 ),
@@ -287,7 +311,6 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
             link_data = self.coordinator.data.get("link_data.js", {})
             portstatus = link_data.get("portstatus", [])
             speed = link_data.get("speed", [])
-            stats = link_data.get("Stats", [])
 
             if self._description.key.endswith("_status"):
                 if self._port_idx < len(portstatus):
@@ -300,26 +323,14 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
                         return int(speed_str.split()[0])
                     except (ValueError, IndexError):
                         return None
-            elif self._description.key.endswith("_rx_bytes"):
-                if self._port_idx < len(stats):
-                    # Stats row: [rx_pkts?, rx_bytes, rx_err, rx_drop, mtu,
-                    #            tx_pkts?, tx_bytes, tx_err, tx_drop, mtu, 0]
-                    # Verified empirically: column 1 = received bytes,
-                    # column 6 = transmitted bytes (cumulative counters).
-                    port_stats = stats[self._port_idx]
-                    if len(port_stats) > 1:
-                        try:
-                            return int(port_stats[1])
-                        except (ValueError, TypeError):
-                            return None
-            elif self._description.key.endswith("_tx_bytes"):
-                if self._port_idx < len(stats):
-                    port_stats = stats[self._port_idx]
-                    if len(port_stats) > 6:
-                        try:
-                            return int(port_stats[6])
-                        except (ValueError, TypeError):
-                            return None
+            elif self._description.key.endswith("_rx_packets"):
+                # Cumulative received frames (columns 6 + 7 + 8 + 10 of the
+                # Stats row), matching the switch's RX(Pkts) counter.
+                return _port_total_counter(self.coordinator, self._port_idx, "rx")
+            elif self._description.key.endswith("_tx_packets"):
+                # Cumulative transmitted frames (columns 1 + 2 + 3), matching
+                # the switch's TX(Pkts) counter.
+                return _port_total_counter(self.coordinator, self._port_idx, "tx")
 
         return None
 

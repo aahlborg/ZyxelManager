@@ -6,7 +6,7 @@ Home Assistant custom integration for reading statistics from Zyxel GS1200 serie
 
 - **System sensors**: device name, firmware version, MAC address, IP address, uptime, loop protection status
 - **PoE sensors**: total power budget and total power draw
-- **Per-port sensors**: link status, speed, received bytes, transmitted bytes
+- **Per-port sensors**: link status, speed, received packets, transmitted packets
 - **VLAN sensors**: per-port PVID and the 802.1Q VLAN table (VID + tagged/untagged bitmaps)
 - Config flow (UI-based setup, no YAML required)
 - Automatic polling with configurable interval
@@ -52,7 +52,7 @@ The GS1200 series switches have no SNMP or REST API. This integration reads stat
 - **Login success detection**: Patch 3+ firmware (e.g. `V2.00(ABMF.x)C0`) signals a successful login by setting a `token` session cookie — the response body does not contain it. The client detects the cookie (and also handles the body-based signalling of pre-Patch-3 firmware).
 - **Flaky web server**: The switch's web server sometimes returns incomplete responses. The integration retries requests automatically.
 - **Read-only**: This integration only reads statistics; it does not modify switch configuration.
-- **Port counters**: The `Stats` rows in `link_data.js` were verified empirically: column 1 = received bytes, column 6 = transmitted bytes (cumulative since last switch reboot).
+- **Port counters**: The `Stats` rows in `link_data.js` count frames, not bytes. Following the switch's own web UI logic: TX(Pkts) = columns 1 + 2 + 3, RX(Pkts) = columns 6 + 7 + 8 + 10 (cumulative since last switch reboot; columns 0/4 are fixed constants `65432`/`256`).
 
 ## Supported models
 
