@@ -103,6 +103,26 @@ def _parse_js_vars(text: str) -> dict:
     return data
 
 
+def to_int(value) -> int:
+    """Coerce a parsed JS value ('255', 255, '0xFF') to int (inline copy)."""
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    return int(text, 16) if text.lower().startswith("0x") else int(text)
+
+
+def port_count(settings: dict) -> int:
+    """Return the number of ports a parsed state file describes (inline copy)."""
+    for key in ("Max_Port", "Max_port"):
+        try:
+            count = to_int(settings[key])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if count > 0:
+            return count
+    return 0
+
+
 def test_password_encryption():
     """Test password encryption matches expected format."""
     password = os.environ.get("ZYXEL_PASSWORD", "testpass")
@@ -197,6 +217,89 @@ var port_power =[ 4.4,4.5,4.3,4.8];
     print("✓ PoE data parsing test passed")
 
 
+def test_port_state_data_parsing():
+    """Test parsing of port_state_data.js (port admin state / PoE bitmasks)."""
+    data = """
+var Max_Port = '8';
+var portState = '255';
+var portPoE = '15';
+var portFlctl = '0';
+var portSpeed = [0,0,0,0,0,0,0,0];
+"""
+
+    parsed = _parse_js_vars(data)
+
+    assert port_count(parsed) == 8
+    # The firmware may quote the bitmasks as strings or leave them as ints;
+    # both must coerce to the same value.
+    assert to_int(parsed["portState"]) == 255
+    assert to_int(parsed["portPoE"]) == 15
+    assert to_int(parsed["portFlctl"]) == 0
+    assert isinstance(parsed["portSpeed"], list)
+    assert len(parsed["portSpeed"]) == 8
+
+    # Unquoted variants parse to ints directly.
+    data2 = """
+var Max_Port = 5;
+var portState = 31;
+var portPoE = 15;
+"""
+    parsed2 = _parse_js_vars(data2)
+    assert port_count(parsed2) == 5
+    assert to_int(parsed2["portState"]) == 31
+
+    print("✓ Port state data parsing test passed")
+
+
+def test_to_int_coercion():
+    """Test coercion of parsed JS values to int."""
+    assert to_int("255") == 255
+    assert to_int(255) == 255
+    assert to_int("0xFF") == 255
+    assert to_int(" 15 ") == 15
+    assert to_int(0) == 0
+
+    try:
+        to_int("not-a-number")
+        assert False, "Expected ValueError"
+    except ValueError:
+        pass
+
+    print("✓ to_int coercion test passed")
+
+
+def test_port_bitmask_layout():
+    """Test the per-port bitmask layout: bit i represents port i+1.
+
+    This is the layout used by the switch's portState/portPoE variables and
+    by the g_port_state/g_port_poe form fields of port_state_set.cgi.
+    """
+    all_enabled = (1 << 8) - 1  # 255 for an 8-port switch
+    assert all_enabled == 255
+
+    # Disabling port 3 clears bit 2 (255 & ~4 = 251).
+    mask = all_enabled & ~(1 << 2)
+    assert mask == 251
+    # Disabling port 1 clears bit 0; port 8 sets/clears bit 7.
+    assert (all_enabled & ~(1 << 0)) == 254
+    assert ((all_enabled & ~(1 << 7)) == 127)
+
+    # Re-enabling port 3 restores the full mask.
+    assert (mask | (1 << 2)) == all_enabled
+
+    # A 4-port PoE mask: all four PoE ports on = 15 (0b1111), matching the
+    # values documented for the GS1200 HP models (port1=1, port2=2, ...).
+    poe_mask = 0
+    for port_idx in range(4):
+        poe_mask |= 1 << port_idx
+    assert poe_mask == 15
+    poe_mask &= ~(1 << 1)  # turn PoE off on port 2
+    assert poe_mask == 13
+    assert not (poe_mask & (1 << 1))
+
+    print("✓ Port bitmask layout test passed")
+
+
 def test_speed_parsing():
     """Test parsing speed strings like '1000 Mbps Full'."""
     speed_str = "1000 Mbps Full"
@@ -225,6 +328,9 @@ def main():
     test_system_data_parsing()
     test_link_data_parsing()
     test_poe_data_parsing()
+    test_port_state_data_parsing()
+    test_to_int_coercion()
+    test_port_bitmask_layout()
     test_speed_parsing()
     
     print("\n✓ All tests passed!")

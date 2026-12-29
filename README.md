@@ -1,6 +1,6 @@
 # Zyxel GS1200 Home Assistant Integration
 
-Home Assistant custom integration for reading statistics from Zyxel GS1200 series managed switches (GS1200-8HP v2 and similar models with the v1-style web interface).
+Home Assistant custom integration for reading statistics from — and controlling ports on — Zyxel GS1200 series managed switches (GS1200-8HP v2 and similar models with the v1-style web interface).
 
 ## Features
 
@@ -8,6 +8,7 @@ Home Assistant custom integration for reading statistics from Zyxel GS1200 serie
 - **PoE sensors**: total power budget and total power draw
 - **Per-port sensors**: link status, speed, received packets, transmitted packets
 - **VLAN sensors**: per-port PVID and the 802.1Q VLAN table (VID + tagged/untagged bitmaps)
+- **Per-port switches**: enable/disable a port's network access ("State"), and enable/disable PoE delivery on PoE-capable ports
 - Config flow (UI-based setup, no YAML required)
 - Automatic polling with configurable interval
 
@@ -52,7 +53,9 @@ The GS1200 series switches have no SNMP or REST API. This integration reads stat
 - **Last known value on failure**: If a fetch fails (e.g. login is blocked because the web UI holds the session), the sensors keep their last known values instead of becoming unavailable. They update again automatically once a fetch succeeds; while data is stale, the sensors carry a `stale: true` attribute.
 - **Login success detection**: Patch 3+ firmware (e.g. `V2.00(ABMF.x)C0`) signals a successful login by setting a `token` session cookie — the response body does not contain it. The client detects the cookie (and also handles the body-based signalling of pre-Patch-3 firmware).
 - **Flaky web server**: The switch's web server sometimes returns incomplete responses. The integration retries requests automatically.
-- **Read-only**: This integration only reads statistics; it does not modify switch configuration.
+- **Writing switch configuration**: Toggling a port-state or PoE switch performs a read-modify-write against the switch's `port_state_set.cgi` endpoint — the same endpoint the web UI's port-control page uses. The current settings are fetched first so that anything not being changed (other ports' state, per-port speed, flow control, PoE) is preserved. Note the single-session rule applies to writes too: while HA is writing, the web UI cannot log in (and vice versa).
+- **Disabling a port**: Turning a "Port N State" switch off disables the port on the switch itself — whatever is plugged into it loses network access until it is turned back on. Be careful not to disable the port your Home Assistant machine is connected through.
+- **PoE switches**: Only created on PoE-capable models. On the GS1200-5HP v2 / GS1200-8HP v2, ports 1–4 are the PoE ports; the integration detects them from the switch's own data files, so non-PoE models get no PoE switches.
 - **Port counters**: The `Stats` rows in `link_data.js` count frames, not bytes. Following the switch's own web UI logic: TX(Pkts) = columns 1 + 2 + 3, RX(Pkts) = columns 6 + 7 + 8 + 10 (cumulative since last switch reboot; columns 0/4 are fixed constants `65432`/`256`).
 
 ## Supported models
@@ -74,6 +77,7 @@ ZyxelManager/
 │       ├── const.py             # Constants
 │       ├── manifest.json        # Integration manifest
 │       ├── sensor.py            # Sensor platform
+│       ├── switch.py            # Switch platform (port state + PoE control)
 │       └── zyxel_api.py         # API client for the switch
 ├── hacs.json                    # HACS repository metadata
 ├── test_integration.py          # Unit tests
@@ -93,6 +97,8 @@ The tests verify:
 - Password encryption matches the firmware's obfuscation scheme
 - JavaScript data file parsing works correctly
 - Speed string parsing extracts Mbps values
+- `port_state_data.js` parsing (port admin-state / PoE bitmasks)
+- Bitmask coercion and the per-port bitmask layout (bit *i* = port *i+1*)
 
 ## Credits
 

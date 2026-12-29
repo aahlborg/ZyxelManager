@@ -20,7 +20,7 @@ from .zyxel_api import ZyxelGS1200AuthError, ZyxelGS1200Client, ZyxelGS1200Error
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = ["sensor"]
+PLATFORMS = ["sensor", "switch"]
 
 
 def _resolve_scan_interval(entry: ConfigEntry) -> int:

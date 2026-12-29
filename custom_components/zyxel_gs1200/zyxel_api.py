@@ -24,6 +24,7 @@ import logging
 import random
 import re
 import string
+from typing import Any
 from urllib.parse import quote
 
 import aiohttp
@@ -134,6 +135,42 @@ def _parse_js_vars(text: str) -> dict:
     return data
 
 
+def to_int(value: Any) -> int:
+    """Coerce a parsed JS value (``'255'``, ``255``, ``'0xFF'``) to ``int``.
+
+    The firmware quotes some state variables and leaves others unquoted, so
+    the same bitmask can arrive as a string or an integer.
+    """
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    return int(text, 16) if text.lower().startswith("0x") else int(text)
+
+
+def port_count(settings: dict) -> int:
+    """Return the number of ports a parsed state file describes (0 = unknown).
+
+    ``system_data.js`` uses ``Max_port`` while ``port_state_data.js`` uses
+    ``Max_Port``; both spellings are accepted.
+    """
+    for key in ("Max_Port", "Max_port"):
+        try:
+            count = to_int(settings[key])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if count > 0:
+            return count
+    return 0
+
+
+def _form_body(payload: dict) -> str:
+    """URL-encode a form payload the way the switch's web UI submits it."""
+    return "&".join(
+        f"{quote(str(key), safe='')}={quote(str(value), safe='')}"
+        for key, value in payload.items()
+    )
+
+
 class ZyxelGS1200Error(Exception):
     """Base error for the Zyxel GS1200 client."""
 
@@ -167,6 +204,10 @@ class ZyxelGS1200Client:
         self._retry_delay = retry_delay
         self._token: str | None = None
         self._base_url = f"http://{host}"
+        # The switch allows only ONE management session. Serialise every
+        # login/fetch/write cycle so that polling and switch commands never
+        # fight each other for that single slot.
+        self._session_lock = asyncio.Lock()
 
     async def async_close(self) -> None:
         """Close the underlying HTTP session."""
@@ -308,6 +349,93 @@ class ZyxelGS1200Client:
         self._token = None
 
     @staticmethod
+    def _set_bit(mask: int, index: int, value: bool) -> int:
+        """Return ``mask`` with bit ``index`` set or cleared (bit 0 = port 1)."""
+        if value:
+            return mask | (1 << index)
+        return mask & ~(1 << index)
+
+    async def async_set_port(
+        self,
+        *,
+        port_idx: int,
+        enabled: bool | None = None,
+        poe: bool | None = None,
+    ) -> None:
+        """Change a port's administrative state and/or PoE delivery.
+
+        Performs a read-modify-write against ``port_state_set.cgi``: the
+        switch's current ``port_state_data.js`` is fetched, the requested
+        bit(s) are changed, and the full port-settings form is posted back
+        so that settings which are not being changed (other ports' state,
+        per-port speed, flow control, PoE) are preserved.
+
+        ``port_idx`` is 0-based (port 1 = 0). Bit ``i`` of the switch's
+        ``portState`` / ``portPoE`` bitmasks represents port ``i + 1``.
+        """
+        if enabled is None and poe is None:
+            raise ValueError("Either enabled or poe must be given")
+
+        async with self._session_lock:
+            await self.login()
+            try:
+                current = await self._fetch_data_file("port_state_data.js")
+                if current is None:
+                    raise ZyxelGS1200Error(
+                        "Could not read the current port state from the switch"
+                    )
+
+                num_ports = port_count(current) or 8
+
+                # Administrative state (bit per port). If the firmware does
+                # not expose portState, assume every port is enabled.
+                state = to_int(current.get("portState", (1 << num_ports) - 1))
+                if enabled is not None:
+                    state = self._set_bit(state, port_idx, enabled)
+
+                # PoE mask. Only present on PoE-capable models; pass the
+                # current value through when only the state changes.
+                poe_mask: int | None = None
+                if "portPoE" in current:
+                    poe_mask = to_int(current["portPoE"])
+                if poe is not None:
+                    poe_mask = self._set_bit(poe_mask or 0, port_idx, poe)
+
+                payload: dict[str, Any] = {
+                    "g_port_state": state,
+                    "g_port_flwcl": to_int(current.get("portFlctl", 0)),
+                }
+                speeds = current.get("portSpeed")
+                for i in range(num_ports):
+                    value = (
+                        speeds[i]
+                        if isinstance(speeds, list) and i < len(speeds)
+                        else 0
+                    )
+                    payload[f"g_port_speed{i}"] = to_int(value)
+                if poe_mask is not None:
+                    payload["g_port_poe"] = poe_mask
+
+                response = await self._request(
+                    "/port_state_set.cgi", data=_form_body(payload)
+                )
+                if 'action="login.cgi"' in response.lower():
+                    # The session died mid-write; the change was not applied.
+                    raise ZyxelGS1200Error(
+                        "Session lost while applying port settings"
+                    )
+                _LOGGER.debug(
+                    "Port %d: state=%s poe=%s (g_port_state=%d, g_port_poe=%s)",
+                    port_idx + 1,
+                    enabled,
+                    poe,
+                    state,
+                    poe_mask,
+                )
+            finally:
+                await self.logout()
+
+    @staticmethod
     def _session_lost(text: str) -> bool:
         """Return True if the response is a login page rather than data.
 
@@ -320,6 +448,32 @@ class ZyxelGS1200Client:
         lowered = text.lower()
         return 'action="login.cgi"' in lowered or "incorrect password" in lowered
 
+    async def _fetch_data_file(self, name: str) -> dict | None:
+        """Fetch and parse one ``*_data.js`` file.
+
+        Re-logins once if the session was lost (the switch answers requests
+        with the login page when the session expires or is taken over).
+        Returns ``None`` when the file could not be fetched.
+        """
+        if not self._token:
+            await self.login()
+
+        try:
+            text = await self._request(f"/{name}")
+        except ZyxelGS1200Error as err:
+            _LOGGER.warning("Could not fetch %s: %s", name, err)
+            return None
+        if self._session_lost(text):
+            # Session expired or was taken over; re-login once and retry.
+            _LOGGER.debug("Session lost while fetching %s, re-login", name)
+            await self.login()
+            try:
+                text = await self._request(f"/{name}")
+            except ZyxelGS1200Error as err:
+                _LOGGER.warning("Could not fetch %s after re-login: %s", name, err)
+                return None
+        return _parse_js_vars(text)
+
     async def fetch_data_files(self) -> dict:
         """Fetch and parse all ``*_data.js`` state files."""
         if not self._token:
@@ -327,27 +481,16 @@ class ZyxelGS1200Client:
 
         result: dict = {}
         for name in DATA_FILES:
-            try:
-                text = await self._request(f"/{name}")
-            except ZyxelGS1200Error as err:
-                _LOGGER.warning("Could not fetch %s: %s", name, err)
-                continue
-            if self._session_lost(text):
-                # Session expired or was taken over; re-login once and retry.
-                _LOGGER.debug("Session lost while fetching %s, re-login", name)
-                await self.login()
-                try:
-                    text = await self._request(f"/{name}")
-                except ZyxelGS1200Error as err:
-                    _LOGGER.warning("Could not fetch %s after re-login: %s", name, err)
-                    continue
-            result[name] = _parse_js_vars(text)
+            parsed = await self._fetch_data_file(name)
+            if parsed is not None:
+                result[name] = parsed
         return result
 
     async def async_update(self) -> dict:
         """Login, fetch all data files, and return parsed stats."""
-        await self.login()
-        try:
-            return await self.fetch_data_files()
-        finally:
-            await self.logout()
+        async with self._session_lock:
+            await self.login()
+            try:
+                return await self.fetch_data_files()
+            finally:
+                await self.logout()
