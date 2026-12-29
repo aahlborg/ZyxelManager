@@ -94,6 +94,21 @@ POE_SENSORS = {
 }
 
 
+# VLAN sensors (from VLAN_1Q_List_data.js)
+VLAN_SENSORS = {
+    "pvids": SensorDescription(
+        key="pvids",
+        name="Port VLAN IDs (PVID)",
+        icon="mdi:vector-square",
+    ),
+    "qvlans": SensorDescription(
+        key="qvlans",
+        name="802.1Q VLANs",
+        icon="mdi:vector-arrange-bring-to-front",
+    ),
+}
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -112,6 +127,10 @@ async def async_setup_entry(
     for desc in POE_SENSORS.values():
         entities.append(ZyxelGS1200Sensor(coordinator, entry, desc, "poe"))
 
+    # VLAN sensors
+    for desc in VLAN_SENSORS.values():
+        entities.append(ZyxelGS1200Sensor(coordinator, entry, desc, "vlan"))
+
     # Per-port sensors (link status, speed, RX/TX counters)
     num_ports = 8  # GS1200-8 has 8 ports; could be dynamic from data
     for port_idx in range(num_ports):
@@ -126,6 +145,19 @@ async def async_setup_entry(
                     icon="mdi:ethernet",
                 ),
                 "link",
+                port_idx,
+            )
+        )
+        entities.append(
+            ZyxelGS1200Sensor(
+                coordinator,
+                entry,
+                SensorDescription(
+                    key=f"port_{port_num}_pvid",
+                    name=f"Port {port_num} PVID",
+                    icon="mdi:vector-square",
+                ),
+                "vlan",
                 port_idx,
             )
         )
@@ -235,6 +267,21 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
 
         if self._data_source == "poe":
             return self.coordinator.data.get("poe_data.js", {}).get(self._description.key)
+
+        if self._data_source == "vlan":
+            vlan_data = self.coordinator.data.get("VLAN_1Q_List_data.js", {})
+            if self._description.key == "pvids":
+                # pvids: list of PVID per port (index 8, 9 are the trunk
+                # pseudo-ports on the GS1200 and report 0).
+                pvids = vlan_data.get("pvids", [])
+                if self._port_idx is not None and self._port_idx < len(pvids):
+                    return pvids[self._port_idx]
+                return pvids
+            if self._description.key == "qvlans":
+                # qvlans: list of [vid, tagged_ports_bitmap, untagged_bitmap]
+                # e.g. ['1', '0xFF', '0x0'] = VLAN 1, ports 1-8 tagged, none untagged.
+                return vlan_data.get("qvlans", [])
+            return None
 
         if self._data_source == "link" and self._port_idx is not None:
             link_data = self.coordinator.data.get("link_data.js", {})

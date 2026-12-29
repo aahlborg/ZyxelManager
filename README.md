@@ -7,6 +7,7 @@ Home Assistant custom integration for reading statistics from Zyxel GS1200 serie
 - **System sensors**: device name, firmware version, MAC address, IP address, uptime, loop protection status
 - **PoE sensors**: total power budget and total power draw
 - **Per-port sensors**: link status, speed, received bytes, transmitted bytes
+- **VLAN sensors**: per-port PVID and the 802.1Q VLAN table (VID + tagged/untagged bitmaps)
 - Config flow (UI-based setup, no YAML required)
 - Automatic polling with configurable interval
 
@@ -43,6 +44,7 @@ The GS1200 series switches have no SNMP or REST API. This integration reads stat
    - `link_data.js`: port status, speed, traffic counters
    - `poe_data.js`: PoE power budget and draw
    - `port_state_data.js`: port configuration state
+   - `VLAN_1Q_List_data.js`: 802.1Q VLAN table and per-port PVIDs
 
 ### Important notes
 

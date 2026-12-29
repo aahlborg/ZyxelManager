@@ -15,4 +15,5 @@ DATA_FILES = [
     "link_data.js",
     "poe_data.js",
     "port_state_data.js",
+    "VLAN_1Q_List_data.js",
 ]
