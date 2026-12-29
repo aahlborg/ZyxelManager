@@ -8,7 +8,11 @@ fetching the static ``*_data.js`` state files the UI itself consumes.
 Notes:
 - The switch allows only ONE active management session. If a user is logged
   in via the web UI, login fails until that session is released (we call
-  ``/logout.cgi`` to try and free it, with retries).
+  ``/logout.html`` to try and free it, with retries).
+- Patch 3+ firmware ("secure" generation, e.g. V2.00(ABMF.x)C0) signals a
+  successful login by setting a ``token`` session cookie; the response body
+  does NOT contain the token. Older firmware signals success/failure in the
+  response body text. Both are handled.
 - The web server is flaky: requests sometimes return without a body, so
   requests are retried.
 """
@@ -23,6 +27,7 @@ import string
 from urllib.parse import quote
 
 import aiohttp
+import yarl
 
 from .const import DATA_FILES
 
@@ -138,41 +143,63 @@ class ZyxelGS1200AuthError(ZyxelGS1200Error):
 
 
 class ZyxelGS1200Client:
-    """Async client for a single Zyxel GS1200 switch."""
+    """Async client for a single Zyxel GS1200 switch.
+
+    The client owns its HTTP session and cookie jar so that the switch's
+    ``token`` session cookie is stored and sent automatically. The jar must
+    be created with ``unsafe=True``: aiohttp refuses cookies for IP-address
+    hosts otherwise, and the switch is reached by IP.
+    """
 
     def __init__(
         self,
         host: str,
         password: str,
-        session: aiohttp.ClientSession,
         max_retries: int = 3,
         retry_delay: float = 1.0,
     ) -> None:
         self._host = host
         self._password = password
-        self._session = session
+        self._session = aiohttp.ClientSession(
+            cookie_jar=aiohttp.CookieJar(unsafe=True)
+        )
         self._max_retries = max_retries
         self._retry_delay = retry_delay
         self._token: str | None = None
         self._base_url = f"http://{host}"
 
+    async def async_close(self) -> None:
+        """Close the underlying HTTP session."""
+        if not self._session.closed:
+            await self._session.close()
+
+    def _jar_token(self) -> str | None:
+        """Return the live ``token`` session cookie, if any.
+
+        Expired cookies (e.g. the placeholder the firmware sets on logged-out
+        pages) are filtered out by the jar.
+        """
+        cookies = self._session.cookie_jar.filter_cookies(
+            yarl.URL(self._base_url)
+        )
+        morsel = cookies.get("token")
+        return morsel.value if morsel is not None else None
+
     async def _request(self, path: str, *, data: str | None = None) -> str:
-        """Perform an HTTP request with retry, returning the response body."""
+        """Perform an HTTP request with retry, returning the response body.
+
+        Session cookies (the ``token`` the switch sets on login) are attached
+        automatically by the client's cookie jar.
+        """
         url = f"{self._base_url}{path}"
         last_error: Exception | None = None
         for attempt in range(self._max_retries):
             try:
-                headers = {}
-                if self._token:
-                    headers["Cookie"] = f"token={self._token}"
                 if data is not None:
                     async with self._session.post(
                         url,
                         data=data,
-                        headers={
-                            **headers,
-                            "Content-Type": "application/x-www-form-urlencoded",
-                        },
+                        headers={"Content-Type": "application/x-www-form-urlencoded"},
                         timeout=aiohttp.ClientTimeout(total=15),
                     ) as resp:
                         if resp.status != 200:
@@ -181,7 +208,7 @@ class ZyxelGS1200Client:
                             )
                         return await resp.text()
                 async with self._session.get(
-                    url, headers=headers, timeout=aiohttp.ClientTimeout(total=15)
+                    url, timeout=aiohttp.ClientTimeout(total=15)
                 ) as resp:
                     if resp.status != 200:
                         raise ZyxelGS1200Error(
@@ -201,14 +228,25 @@ class ZyxelGS1200Client:
         raise ZyxelGS1200Error(f"Request to {url} failed: {last_error}")
 
     async def login(self) -> None:
-        """Log in to the switch, retrying while another session is active."""
-        # Try to release any stale session first.
+        """Log in to the switch, retrying while another session is active.
+
+        Success is detected in three ways, covering both firmware generations:
+
+        1. A live ``token`` session cookie was set (Patch 3+ firmware).
+        2. The response body carries ``token=...`` (some revisions).
+        3. Pre-Patch-3 ("legacy") firmware has no token cookie and reports
+           failure only via body text; a body without failure markers means
+           success.
+        """
+        body = "password=" + quote(encrypt_password(self._password), safe="")
+
+        # Try to release a stale session we may still be holding, so the
+        # switch does not block this login with "logged in already".
         try:
-            await self._request("/logout.cgi")
+            await self._request("/logout.html")
         except ZyxelGS1200Error:
             pass
 
-        body = "password=" + quote(encrypt_password(self._password), safe="")
         for attempt in range(self._max_retries + 2):
             try:
                 resp = await self._request("/login.cgi", data=body)
@@ -217,24 +255,46 @@ class ZyxelGS1200Client:
                 await asyncio.sleep(self._retry_delay)
                 continue
 
-            if BLOCKED_MARKER in resp:
+            # 1. Patch 3+ firmware: success is signalled by the token cookie.
+            token = self._jar_token()
+            if token:
+                self._token = token
+                _LOGGER.debug("Logged in to %s (token=%s)", self._host, token)
+                return
+
+            # 2. Body-carried token (if a revision exposes it there).
+            match = re.search(r"token=([^;\s\"&]+)", resp)
+            if match:
+                self._token = match.group(1)
+                _LOGGER.debug("Logged in to %s (token from body)", self._host)
+                return
+
+            lowered = resp.lower()
+            if BLOCKED_MARKER in lowered:
+                # The switch allows only ONE management session; the web UI
+                # (or a stale session) holds it. Wait and retry.
                 _LOGGER.debug("Login blocked (session active), retrying...")
                 await asyncio.sleep(self._retry_delay)
                 continue
 
-            match = re.search(r"token=([^;\s]+)", resp)
-            if match:
-                self._token = match.group(1)
-                _LOGGER.debug("Logged in to %s (token=%s)", self._host, self._token)
-                return
+            if "incorrect password" in lowered:
+                raise ZyxelGS1200AuthError(
+                    f"Login to {self._host} failed: incorrect password."
+                )
 
-            # No token and not blocked: unexpected response.
-            _LOGGER.debug("Unexpected login response: %s", resp[:200])
-            await asyncio.sleep(self._retry_delay)
+            if not resp.strip():
+                # Empty body from the flaky web server; retry.
+                await asyncio.sleep(self._retry_delay)
+                continue
+
+            # 3. Legacy firmware: no token cookie, no failure markers -> OK.
+            self._token = "legacy"
+            _LOGGER.debug("Logged in to %s (legacy firmware assumed)", self._host)
+            return
 
         raise ZyxelGS1200AuthError(
             f"Could not log in to {self._host}: another session may be active "
-            "or credentials are wrong."
+            "(log out of the switch's web interface) or credentials are wrong."
         )
 
     async def logout(self) -> None:
@@ -242,10 +302,23 @@ class ZyxelGS1200Client:
         if not self._token:
             return
         try:
-            await self._request("/logout.cgi")
+            await self._request("/logout.html")
         except ZyxelGS1200Error:
             pass
         self._token = None
+
+    @staticmethod
+    def _session_lost(text: str) -> bool:
+        """Return True if the response is a login page rather than data.
+
+        When the session expires or is taken over (e.g. by the web UI), the
+        switch answers requests for the ``*_data.js`` files with the login
+        page instead of the requested data.
+        """
+        if BLOCKED_MARKER in text:
+            return True
+        lowered = text.lower()
+        return 'action="login.cgi"' in lowered or "incorrect password" in lowered
 
     async def fetch_data_files(self) -> dict:
         """Fetch and parse all ``*_data.js`` state files."""
@@ -259,8 +332,8 @@ class ZyxelGS1200Client:
             except ZyxelGS1200Error as err:
                 _LOGGER.warning("Could not fetch %s: %s", name, err)
                 continue
-            if BLOCKED_MARKER in text:
-                # Session was taken over; re-login once.
+            if self._session_lost(text):
+                # Session expired or was taken over; re-login once and retry.
                 _LOGGER.debug("Session lost while fetching %s, re-login", name)
                 await self.login()
                 try:

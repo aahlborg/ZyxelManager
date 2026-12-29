@@ -11,7 +11,6 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import CONF_SCAN_INTERVAL, DEFAULT_NAME, DEFAULT_SCAN_INTERVAL, DOMAIN
 from .zyxel_api import ZyxelGS1200Client, ZyxelGS1200Error
@@ -45,8 +44,7 @@ class ZyxelGS1200ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(host)
             self._abort_if_unique_id_configured()
 
-            session = async_get_clientsession(self.hass)
-            client = ZyxelGS1200Client(host, password, session)
+            client = ZyxelGS1200Client(host, password)
 
             try:
                 await client.login()
@@ -59,6 +57,8 @@ class ZyxelGS1200ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     title=DEFAULT_NAME,
                     data=user_input,
                 )
+            finally:
+                await client.async_close()
 
         return self.async_show_form(
             step_id="user",

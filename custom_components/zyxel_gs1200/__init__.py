@@ -9,7 +9,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -44,18 +43,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     password = entry.data[CONF_PASSWORD]
     scan_interval = _resolve_scan_interval(entry)
 
-    session = async_get_clientsession(hass)
-    client = ZyxelGS1200Client(host, password, session)
+    client = ZyxelGS1200Client(host, password)
 
-    # Initial connection check.
     try:
+        # Initial connection check.
         await client.login()
         await client.logout()
-    except ZyxelGS1200Error as err:
-        raise ConfigEntryNotReady(f"Could not connect to {host}: {err}") from err
 
-    coordinator = ZyxelGS1200Coordinator(hass, client, scan_interval)
-    await coordinator.async_config_entry_first_refresh()
+        coordinator = ZyxelGS1200Coordinator(hass, client, scan_interval)
+        await coordinator.async_config_entry_first_refresh()
+    except ZyxelGS1200Error as err:
+        # Don't leak the client's HTTP session; HA retries setup later.
+        await client.async_close()
+        raise ConfigEntryNotReady(f"Could not connect to {host}: {err}") from err
+    except Exception:
+        await client.async_close()
+        raise
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
@@ -68,7 +71,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
+        coordinator = hass.data[DOMAIN].pop(entry.entry_id, None)
+        if coordinator is not None:
+            await coordinator.client.async_close()
     return unload_ok
 
 
