@@ -21,9 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
 import re
-import string
 from typing import Any
 from urllib.parse import quote
 
@@ -31,136 +29,12 @@ import aiohttp
 import yarl
 
 from .const import DATA_FILES
+from .parsers import encrypt_password, parse_js_vars, port_count, to_int
 
 _LOGGER = logging.getLogger(__name__)
 
-# Charset used by the firmware's random-string generator.
-RANDOM_CHARS = string.digits + string.ascii_letters
-
 # The switch reports "already logged in" as this alert in the response body.
 BLOCKED_MARKER = "already"
-
-
-def encrypt_password(password: str) -> str:
-    """Replicate the firmware's password obfuscation.
-
-    For each character of the password, prepend a random character and
-    append ``chr(ord(ch) - len(password))``; finally append one random
-    character. Mirrors ``encryptString()`` in the login page JS.
-    """
-    out = []
-    n = len(password)
-    for ch in password:
-        out.append(random.choice(RANDOM_CHARS))
-        out.append(chr(ord(ch) - n))
-    out.append(random.choice(RANDOM_CHARS))
-    return "".join(out)
-
-
-def _parse_js_array(raw: str):
-    """Convert a JS array literal into a Python list (handles nested arrays)."""
-    inner = raw[1:-1].strip()
-    if not inner:
-        return []
-    items = []
-    depth = 0
-    current = ""
-    in_str = False
-    quote_char = ""
-    for ch in inner:
-        if in_str:
-            current += ch
-            if ch == quote_char:
-                in_str = False
-            continue
-        if ch in ("'", '"'):
-            in_str = True
-            quote_char = ch
-            current += ch
-        elif ch == "[":
-            depth += 1
-            current += ch
-        elif ch == "]":
-            depth -= 1
-            current += ch
-        elif ch == "," and depth == 0:
-            items.append(current.strip())
-            current = ""
-        else:
-            current += ch
-    if current.strip():
-        items.append(current.strip())
-
-    result = []
-    for item in items:
-        if item.startswith("["):
-            result.append(_parse_js_array(item))
-        elif item.startswith("'") or item.startswith('"'):
-            result.append(item[1:-1])
-        else:
-            try:
-                result.append(int(item))
-            except ValueError:
-                try:
-                    result.append(float(item))
-                except ValueError:
-                    result.append(item)
-    return result
-
-
-def _parse_js_vars(text: str) -> dict:
-    """Parse a ``*_data.js`` file into a dict of JS variables."""
-    data: dict = {}
-    pattern = re.compile(
-        r"var\s+(\w+)\s*=\s*(\[.*?\]|'[^']*'|\"[^\"]*\"|[^;]+);",
-        re.DOTALL,
-    )
-    for name, raw in pattern.findall(text):
-        raw = raw.strip()
-        if raw.startswith("["):
-            try:
-                data[name] = _parse_js_array(raw)
-            except Exception:  # noqa: BLE001
-                data[name] = raw
-        elif raw.startswith("'") or raw.startswith('"'):
-            data[name] = raw[1:-1]
-        else:
-            try:
-                data[name] = int(raw)
-            except ValueError:
-                try:
-                    data[name] = float(raw)
-                except ValueError:
-                    data[name] = raw
-    return data
-
-
-def to_int(value: Any) -> int:
-    """Coerce a parsed JS value (``'255'``, ``255``, ``'0xFF'``) to ``int``.
-
-    The firmware quotes some state variables and leaves others unquoted, so
-    the same bitmask can arrive as a string or an integer.
-    """
-    if isinstance(value, int):
-        return value
-    text = str(value).strip()
-    return int(text, 16) if text.lower().startswith("0x") else int(text)
-
-
-def port_count(settings: dict) -> int:
-    """Return the number of ports a parsed state file describes (0 = unknown).
-
-    ``system_data.js`` uses ``Max_port`` while ``port_state_data.js`` uses
-    ``Max_Port``; both spellings are accepted.
-    """
-    for key in ("Max_Port", "Max_port"):
-        try:
-            count = to_int(settings[key])
-        except (KeyError, ValueError, TypeError):
-            continue
-        if count > 0:
-            return count
-    return 0
 
 
 def _form_body(payload: dict) -> str:
@@ -472,7 +346,7 @@ class ZyxelGS1200Client:
             except ZyxelGS1200Error as err:
                 _LOGGER.warning("Could not fetch %s after re-login: %s", name, err)
                 return None
-        return _parse_js_vars(text)
+        return parse_js_vars(text)
 
     async def fetch_data_files(self) -> dict:
         """Fetch and parse all ``*_data.js`` state files."""
@@ -482,7 +356,9 @@ class ZyxelGS1200Client:
         result: dict = {}
         for name in DATA_FILES:
             parsed = await self._fetch_data_file(name)
-            if parsed is not None:
+            # Skip None (fetch failed) and empty dicts (login page / garbage
+            # that parsed to no variables) so a fully failed cycle yields {}.
+            if parsed:
                 result[name] = parsed
         return result
 

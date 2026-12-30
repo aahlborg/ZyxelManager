@@ -13,12 +13,12 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTime
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from . import ZyxelGS1200Coordinator
+from . import ZyxelGS1200Coordinator, build_device_info
 from .const import DOMAIN
+from .parsers import num_ports, parse_speed_mbps
 
 
 @dataclass
@@ -154,9 +154,9 @@ async def async_setup_entry(
     for desc in VLAN_SENSORS.values():
         entities.append(ZyxelGS1200Sensor(coordinator, entry, desc, "vlan"))
 
-    # Per-port sensors (link status, speed, RX/TX counters)
-    num_ports = 8  # GS1200-8 has 8 ports; could be dynamic from data
-    for port_idx in range(num_ports):
+    # Per-port sensors (link status, speed, RX/TX counters). The port count
+    # comes from the polled data (fallback: 8), matching the switch platform.
+    for port_idx in range(num_ports(coordinator.data or {})):
         port_num = port_idx + 1
         entities.append(
             ZyxelGS1200Sensor(
@@ -256,14 +256,8 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
         self._port_idx = port_idx
         self._description = description
 
-        # Device info
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name="Zyxel GS1200 Switch",
-            manufacturer="Zyxel",
-            model="GS1200-8HP v2",
-            sw_version=None,  # Will be updated from data
-        )
+        # Device info (model/firmware come from the switch's own data).
+        self._attr_device_info = build_device_info(entry.entry_id, coordinator)
 
     @property
     def available(self) -> bool:
@@ -324,12 +318,8 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
                     return portstatus[self._port_idx]
             elif self._description.key.endswith("_speed"):
                 if self._port_idx < len(speed):
-                    # Parse "1000 Mbps Full" -> 1000
-                    speed_str = speed[self._port_idx]
-                    try:
-                        return int(speed_str.split()[0])
-                    except (ValueError, IndexError):
-                        return None
+                    # Parse "1000 Mbps Full" -> 1000; tolerate bare numbers.
+                    return parse_speed_mbps(speed[self._port_idx])
             elif self._description.key.endswith("_rx_packets"):
                 # Cumulative received frames (columns 6 + 7 + 8 + 10 of the
                 # Stats row), matching the switch's RX(Pkts) counter.

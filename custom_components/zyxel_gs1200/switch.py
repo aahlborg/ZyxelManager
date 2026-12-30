@@ -22,23 +22,12 @@ from typing import Any
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from . import ZyxelGS1200Coordinator
+from . import ZyxelGS1200Coordinator, build_device_info
 from .const import DOMAIN
-from .zyxel_api import port_count, to_int
-
-
-def _num_ports(coordinator: ZyxelGS1200Coordinator) -> int:
-    """Number of physical ports, from the polled data (fallback: 8)."""
-    data = coordinator.data or {}
-    for name in ("system_data.js", "port_state_data.js"):
-        count = port_count(data.get(name) or {})
-        if count > 0:
-            return count
-    return 8
+from .parsers import num_ports, to_int
 
 
 def _poe_port_count(coordinator: ZyxelGS1200Coordinator) -> int:
@@ -49,7 +38,7 @@ def _poe_port_count(coordinator: ZyxelGS1200Coordinator) -> int:
         return len(port_power)
     if "portPoE" in (data.get("port_state_data.js") or {}):
         # PoE models in this series source power on ports 1-4.
-        return min(4, _num_ports(coordinator))
+        return min(4, num_ports(data))
     return 0
 
 
@@ -62,7 +51,7 @@ async def async_setup_entry(
     coordinator: ZyxelGS1200Coordinator = hass.data[DOMAIN][entry.entry_id]
 
     entities: list[ZyxelGS1200PortSwitch] = []
-    for port_idx in range(_num_ports(coordinator)):
+    for port_idx in range(num_ports(coordinator.data or {})):
         entities.append(ZyxelGS1200PortStateSwitch(coordinator, entry, port_idx))
     for port_idx in range(_poe_port_count(coordinator)):
         entities.append(ZyxelGS1200PoeSwitch(coordinator, entry, port_idx))
@@ -100,13 +89,8 @@ class ZyxelGS1200PortSwitch(CoordinatorEntity, SwitchEntity):
         self._icon_off = icon_off
         self._attr_unique_id = f"{entry.entry_id}_{key_suffix.format(port=port_idx + 1)}"
         self._attr_name = name.format(port=port_idx + 1)
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name="Zyxel GS1200 Switch",
-            manufacturer="Zyxel",
-            model="GS1200-8HP v2",
-            sw_version=None,  # Will be updated from data
-        )
+        # Device info (model/firmware come from the switch's own data).
+        self._attr_device_info = build_device_info(entry.entry_id, coordinator)
 
     @property
     def available(self) -> bool:

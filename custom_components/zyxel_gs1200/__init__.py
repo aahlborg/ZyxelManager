@@ -9,10 +9,12 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
     CONF_SCAN_INTERVAL,
+    DEFAULT_NAME,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
@@ -92,8 +94,35 @@ class ZyxelGS1200Coordinator(DataUpdateCoordinator):
     async def _async_update_data(self) -> dict:
         """Fetch data from the switch."""
         try:
-            return await self.client.async_update()
+            data = await self.client.async_update()
         except ZyxelGS1200AuthError as err:
             raise UpdateFailed(f"Authentication error: {err}") from err
         except ZyxelGS1200Error as err:
             raise UpdateFailed(f"Error communicating with switch: {err}") from err
+        if not data:
+            # Every data file failed to fetch/parse (e.g. the switch answered
+            # with the login page for all of them). Report the cycle as failed
+            # so entities expose their ``stale`` attribute instead of silently
+            # serving empty data.
+            raise UpdateFailed("Switch returned no readable data files")
+        return data
+
+
+def build_device_info(entry_id: str, coordinator: ZyxelGS1200Coordinator) -> DeviceInfo:
+    """Build the device registry info from the switch's own data.
+
+    Model and firmware version come from ``system_data.js`` (``model_name`` /
+    ``sys_fmw_ver``), so the registry reflects the actual hardware (e.g.
+    GS1200-8HP v2 vs GS1200-5HP v2) instead of a hard-coded string. Both
+    sensor and switch platforms share this builder so their device info can
+    never drift apart.
+    """
+    system = (coordinator.data or {}).get("system_data.js") or {}
+    model = system.get("model_name") or "GS1200 series"
+    return DeviceInfo(
+        identifiers={(DOMAIN, entry_id)},
+        name=DEFAULT_NAME,
+        manufacturer="Zyxel",
+        model=str(model),
+        sw_version=system.get("sys_fmw_ver"),
+    )
