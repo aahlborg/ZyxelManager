@@ -27,6 +27,7 @@ ZyxelManager/
 │   └── zyxel_gs1200/
 │       ├── __init__.py          # Integration setup and coordinator
 │       ├── config_flow.py       # UI configuration flow (incl. reauth)
+│       ├── icon.png             # Integration icon (HA loads it by convention)
 │       ├── const.py             # Constants
 │       ├── manifest.json        # Integration manifest
 │       ├── parsers.py           # Pure JS/data parsing helpers (no HA/aiohttp deps)
