@@ -24,7 +24,8 @@
       "unknown": "Unexpected error"
     },
     "abort": {
-      "already_configured": "This switch is already configured"
+      "already_configured": "This switch is already configured",
+      "reauth_successful": "Reauthentication successful — the new password was stored and the integration reloaded."
     }
   },
   "options": {

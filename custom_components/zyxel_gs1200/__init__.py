@@ -17,6 +17,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import (
     CONF_SCAN_INTERVAL,
+    CORE_DATA_FILES,
     DEFAULT_NAME,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
@@ -124,6 +125,15 @@ class ZyxelGS1200Coordinator(DataUpdateCoordinator):
             # so entities expose their ``stale`` attribute instead of silently
             # serving empty data.
             raise UpdateFailed("Switch returned no readable data files")
+        # Require the core files as well: a cycle where, say, only the VLAN
+        # table parsed is still a failed poll for the port/system entities,
+        # and should surface the stale indicator rather than look healthy.
+        missing = [name for name in CORE_DATA_FILES if name not in data]
+        if missing:
+            raise UpdateFailed(
+                "Switch did not return readable data files: "
+                + ", ".join(missing)
+            )
         return data
 
 

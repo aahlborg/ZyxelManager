@@ -50,6 +50,7 @@ The GS1200 series switches have no SNMP or REST API. This integration reads stat
 ### Important notes
 
 - **Single session**: The switch allows only ONE active management session. If you're logged into the web UI, the integration cannot log in until you log out. The integration automatically tries to release stale sessions via `/logout.html` and retries login for a few seconds.
+- **Password changes**: If the admin password is changed on the switch, Home Assistant triggers a reauthentication prompt (Settings → Devices & Services → the integration will ask for the new password); no manual re-entry of the host is needed.
 - **Last known value on failure**: If a fetch fails (e.g. login is blocked because the web UI holds the session), the sensors keep their last known values instead of becoming unavailable. They update again automatically once a fetch succeeds; while data is stale, the sensors carry a `stale: true` attribute.
 - **Login success detection**: Patch 3+ firmware (e.g. `V2.00(ABMF.x)C0`) signals a successful login by setting a `token` session cookie — the response body does not contain it. The client detects the cookie (and also handles the body-based signalling of pre-Patch-3 firmware).
 - **Flaky web server**: The switch's web server sometimes returns incomplete responses. The integration retries requests automatically.
@@ -73,11 +74,15 @@ ZyxelManager/
 ├── custom_components/
 │   └── zyxel_gs1200/
 │       ├── __init__.py          # Integration setup and coordinator
-│       ├── config_flow.py       # UI configuration flow
+│       ├── config_flow.py       # UI configuration flow (incl. reauth)
 │       ├── const.py             # Constants
 │       ├── manifest.json        # Integration manifest
+│       ├── parsers.py           # Pure JS/data parsing helpers (no HA/aiohttp deps)
 │       ├── sensor.py            # Sensor platform
+│       ├── strings.json         # Source strings (build-time)
 │       ├── switch.py            # Switch platform (port state + PoE control)
+│       ├── translations/
+│       │   └── en.json         # Runtime UI strings (what HA actually reads)
 │       └── zyxel_api.py         # API client for the switch
 ├── hacs.json                    # HACS repository metadata
 ├── test_integration.py          # Unit tests
@@ -93,12 +98,16 @@ Run the unit tests:
 python3 test_integration.py
 ```
 
-The tests verify:
+The tests import the *real* parsing helpers from `custom_components/zyxel_gs1200/parsers.py` (the same module the integration uses at runtime), so there is no duplicated logic to drift. They verify:
+
 - Password encryption matches the firmware's obfuscation scheme
-- JavaScript data file parsing works correctly
-- Speed string parsing extracts Mbps values
-- `port_state_data.js` parsing (port admin-state / PoE bitmasks)
-- Bitmask coercion and the per-port bitmask layout (bit *i* = port *i+1*)
+- JavaScript data file parsing works correctly (system, link, PoE, port-state)
+- Speed parsing handles quoted strings (`"1000 Mbps Full"`), bare numbers, and garbage
+- Port-count detection (`Max_port`/`Max_Port`) drives entity creation on 5- and 8-port models
+- Bitmask coercion (`coerce_int`) and the per-port bitmask layout (bit *i* = port *i+1*)
+- The word-boundary "already logged in" session-blocked marker
+
+The test functions are plain `assert`-based, so `pytest test_integration.py` works too if you have pytest installed; the standalone runner above keeps the test suite dependency-free.
 
 ## Credits
 

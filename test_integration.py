@@ -27,19 +27,26 @@ from parsers import (
 
 def test_password_encryption():
     """Test password encryption matches expected format."""
-    password = os.environ.get("ZYXEL_PASSWORD", "testpass")
-    encrypted = encrypt_password(password)
+    # A few fixed passwords of different lengths: the character shift is
+    # ord(ch) - len(password), so the offset depends on the length.
+    for password in ("testpass", "a", "0123456789"):
+        encrypted = encrypt_password(password)
 
-    # Should be twice the length plus 1 (random char at end)
-    assert len(encrypted) == len(password) * 2 + 1, f"Expected length {len(password)*2+1}, got {len(encrypted)}"
+        # Should be twice the length plus 1 (random char at end)
+        assert len(encrypted) == len(password) * 2 + 1, (
+            f"Expected length {len(password)*2+1}, got {len(encrypted)}"
+        )
 
-    # Verify the character shift is correct
-    # For each char in password, there should be a random char followed by chr(ord(ch) - len(password))
-    n = len(password)
-    for i, ch in enumerate(password):
-        random_char = encrypted[i * 2]
-        shifted_char = encrypted[i * 2 + 1]
-        assert ord(shifted_char) == ord(ch) - n, f"Char {i}: expected {chr(ord(ch) - n)}, got {shifted_char}"
+        # Verify the character shift is correct
+        # For each char in password, there should be a random char followed
+        # by chr(ord(ch) - len(password))
+        n = len(password)
+        for i, ch in enumerate(password):
+            random_char = encrypted[i * 2]
+            shifted_char = encrypted[i * 2 + 1]
+            assert ord(shifted_char) == ord(ch) - n, (
+                f"Char {i}: expected {chr(ord(ch) - n)}, got {shifted_char}"
+            )
 
     print("✓ Password encryption test passed")
 

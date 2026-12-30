@@ -302,18 +302,19 @@ class ZyxelGS1200Client:
                 if poe is not None:
                     poe_mask = self._set_bit(poe_mask or 0, port_idx, poe)
 
-                payload: dict[str, Any] = {
-                    "g_port_state": state,
-                    "g_port_flwcl": coerce_int(current.get("portFlctl"), 0),
-                }
+                # Preserve the fields we are NOT changing — but only when the
+                # switch actually reported them. Guessing (e.g. posting 0 for
+                # every port's speed when portSpeed is absent) could silently
+                # reset speed/duplex/flow-control settings the user configured
+                # in the web UI, so unknown fields are omitted instead.
+                payload: dict[str, Any] = {"g_port_state": state}
+                flctl = current.get("portFlctl")
+                if flctl is not None:
+                    payload["g_port_flwcl"] = coerce_int(flctl, 0)
                 speeds = current.get("portSpeed")
-                for i in range(num_ports):
-                    value = (
-                        speeds[i]
-                        if isinstance(speeds, list) and i < len(speeds)
-                        else 0
-                    )
-                    payload[f"g_port_speed{i}"] = coerce_int(value, 0)
+                if isinstance(speeds, list):
+                    for i in range(min(num_ports, len(speeds))):
+                        payload[f"g_port_speed{i}"] = coerce_int(speeds[i], 0)
                 if poe_mask is not None:
                     payload["g_port_poe"] = poe_mask
 
