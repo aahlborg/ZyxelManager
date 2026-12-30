@@ -14,7 +14,9 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "custom_components", "zyxel_gs1200"))
 
 from parsers import (
+    coerce_int,
     encrypt_password,
+    is_blocked_response,
     num_ports,
     parse_js_vars,
     parse_speed_mbps,
@@ -216,6 +218,40 @@ def test_num_ports_detection():
     print("✓ num_ports detection test passed")
 
 
+def test_coerce_int():
+    """Test graceful int coercion for unexpected value shapes."""
+    # Normal shapes coerce as before.
+    assert coerce_int("255", 0) == 255
+    assert coerce_int(255, 7) == 255
+    assert coerce_int("0xFF", 0) == 255
+
+    # Unexpected shapes fall back to the default instead of raising, so a
+    # firmware revision that reports portFlctl as a list cannot crash a
+    # port toggle mid-write.
+    assert coerce_int(["1", "0"], 5) == 5
+    assert coerce_int(None, 3) == 3
+    assert coerce_int("junk", 42) == 42
+    assert coerce_int("", 9) == 9
+
+    print("✓ coerce_int test passed")
+
+
+def test_is_blocked_response():
+    """Test the word-boundary blocked-session marker."""
+    # The real alert wording matches.
+    assert is_blocked_response("You are already logged in")
+    assert is_blocked_response("session already in use")
+    assert is_blocked_response("ALREADY logged in")  # case-insensitive
+
+    # Words that merely contain "already" must NOT match (the old substring
+    # check false-positived on e.g. a VLAN named "already_vpn").
+    assert not is_blocked_response("alreadyconfigured")
+    assert not is_blocked_response("var name = 'alreadyhere'")
+    assert not is_blocked_response("var portstatus = ['Up']")
+
+    print("✓ is_blocked_response test passed")
+
+
 def test_speed_parsing():
     """Test the real speed parser: '1000 Mbps Full', bare numbers, garbage."""
     # Quoted strings as the GS1200-8HP v2 reports them.
@@ -248,8 +284,10 @@ def main():
     test_poe_data_parsing()
     test_port_state_data_parsing()
     test_to_int_coercion()
+    test_coerce_int()
     test_port_bitmask_layout()
     test_num_ports_detection()
+    test_is_blocked_response()
     test_speed_parsing()
 
     print("\n✓ All tests passed!")

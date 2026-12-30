@@ -29,12 +29,15 @@ import aiohttp
 import yarl
 
 from .const import DATA_FILES
-from .parsers import encrypt_password, parse_js_vars, port_count, to_int
+from .parsers import (
+    coerce_int,
+    encrypt_password,
+    is_blocked_response,
+    parse_js_vars,
+    port_count,
+)
 
 _LOGGER = logging.getLogger(__name__)
-
-# The switch reports "already logged in" as this alert in the response body.
-BLOCKED_MARKER = "already"
 
 
 def _form_body(payload: dict) -> str:
@@ -51,6 +54,16 @@ class ZyxelGS1200Error(Exception):
 
 class ZyxelGS1200AuthError(ZyxelGS1200Error):
     """Raised when login fails (e.g. another session is active)."""
+
+
+class ZyxelGS1200InvalidAuth(ZyxelGS1200AuthError):
+    """Raised when the switch itself rejects the password.
+
+    Distinct from a plain :class:`ZyxelGS1200AuthError` (ambiguous
+    failures such as "another session may be active"), so callers can
+    trigger Home Assistant's reauthentication flow only for genuinely
+    wrong credentials.
+    """
 
 
 class ZyxelGS1200Client:
@@ -100,15 +113,21 @@ class ZyxelGS1200Client:
         morsel = cookies.get("token")
         return morsel.value if morsel is not None else None
 
-    async def _request(self, path: str, *, data: str | None = None) -> str:
+    async def _request(
+        self, path: str, *, data: str | None = None, attempts: int | None = None
+    ) -> str:
         """Perform an HTTP request with retry, returning the response body.
 
         Session cookies (the ``token`` the switch sets on login) are attached
-        automatically by the client's cookie jar.
+        automatically by the client's cookie jar. ``attempts`` overrides the
+        default retry count — ``login()`` uses a single attempt here because
+        its own retry loop already re-runs the whole login cycle, and
+        nesting the two multiplied every failure into ~15 HTTP requests.
         """
         url = f"{self._base_url}{path}"
+        max_attempts = self._max_retries if attempts is None else max(1, attempts)
         last_error: Exception | None = None
-        for attempt in range(self._max_retries):
+        for attempt in range(max_attempts):
             try:
                 if data is not None:
                     async with self._session.post(
@@ -139,7 +158,10 @@ class ZyxelGS1200Client:
                 _LOGGER.debug(
                     "Request to %s failed (attempt %d): %s", url, attempt + 1, err
                 )
-                await asyncio.sleep(self._retry_delay)
+                # Only pause between attempts; sleeping after the final
+                # failure just delays the error we are about to raise.
+                if attempt < max_attempts - 1:
+                    await asyncio.sleep(self._retry_delay)
         raise ZyxelGS1200Error(f"Request to {url} failed: {last_error}")
 
     async def login(self) -> None:
@@ -164,7 +186,11 @@ class ZyxelGS1200Client:
 
         for attempt in range(self._max_retries + 2):
             try:
-                resp = await self._request("/login.cgi", data=body)
+                # Single HTTP attempt per cycle: this loop already retries
+                # the whole login (network errors, blocked sessions, empty
+                # bodies), so nesting _request's own retries multiplied
+                # every failure into ~15 requests.
+                resp = await self._request("/login.cgi", data=body, attempts=1)
             except ZyxelGS1200Error as err:
                 _LOGGER.debug("Login attempt %d error: %s", attempt + 1, err)
                 await asyncio.sleep(self._retry_delay)
@@ -184,16 +210,15 @@ class ZyxelGS1200Client:
                 _LOGGER.debug("Logged in to %s (token from body)", self._host)
                 return
 
-            lowered = resp.lower()
-            if BLOCKED_MARKER in lowered:
+            if is_blocked_response(resp):
                 # The switch allows only ONE management session; the web UI
                 # (or a stale session) holds it. Wait and retry.
                 _LOGGER.debug("Login blocked (session active), retrying...")
                 await asyncio.sleep(self._retry_delay)
                 continue
 
-            if "incorrect password" in lowered:
-                raise ZyxelGS1200AuthError(
+            if "incorrect password" in resp.lower():
+                raise ZyxelGS1200InvalidAuth(
                     f"Login to {self._host} failed: incorrect password."
                 )
 
@@ -262,8 +287,10 @@ class ZyxelGS1200Client:
                 num_ports = port_count(current) or 8
 
                 # Administrative state (bit per port). If the firmware does
-                # not expose portState, assume every port is enabled.
-                state = to_int(current.get("portState", (1 << num_ports) - 1))
+                # not expose portState (or exposes it in an unexpected
+                # shape), assume every port is enabled. coerce_int keeps a
+                # malformed value from crashing the toggle mid-write.
+                state = coerce_int(current.get("portState"), (1 << num_ports) - 1)
                 if enabled is not None:
                     state = self._set_bit(state, port_idx, enabled)
 
@@ -271,13 +298,13 @@ class ZyxelGS1200Client:
                 # current value through when only the state changes.
                 poe_mask: int | None = None
                 if "portPoE" in current:
-                    poe_mask = to_int(current["portPoE"])
+                    poe_mask = coerce_int(current["portPoE"], 0)
                 if poe is not None:
                     poe_mask = self._set_bit(poe_mask or 0, port_idx, poe)
 
                 payload: dict[str, Any] = {
                     "g_port_state": state,
-                    "g_port_flwcl": to_int(current.get("portFlctl", 0)),
+                    "g_port_flwcl": coerce_int(current.get("portFlctl"), 0),
                 }
                 speeds = current.get("portSpeed")
                 for i in range(num_ports):
@@ -286,7 +313,7 @@ class ZyxelGS1200Client:
                         if isinstance(speeds, list) and i < len(speeds)
                         else 0
                     )
-                    payload[f"g_port_speed{i}"] = to_int(value)
+                    payload[f"g_port_speed{i}"] = coerce_int(value, 0)
                 if poe_mask is not None:
                     payload["g_port_poe"] = poe_mask
 
@@ -317,7 +344,7 @@ class ZyxelGS1200Client:
         switch answers requests for the ``*_data.js`` files with the login
         page instead of the requested data.
         """
-        if BLOCKED_MARKER in text:
+        if is_blocked_response(text):
             return True
         lowered = text.lower()
         return 'action="login.cgi"' in lowered or "incorrect password" in lowered

@@ -9,10 +9,18 @@
           "password": "Admin password",
           "scan_interval": "Poll interval (seconds)"
         }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate",
+        "description": "The Zyxel GS1200 switch rejected the stored password (it may have been changed on the device). Enter the current admin password.",
+        "data": {
+          "password": "Admin password"
+        }
       }
     },
     "error": {
       "cannot_connect": "Failed to connect to the switch. Check the host, password, and make sure no other session is logged in.",
+      "invalid_auth": "The switch rejected the password.",
       "unknown": "Unexpected error"
     },
     "abort": {

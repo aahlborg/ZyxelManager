@@ -122,6 +122,36 @@ def to_int(value: Any) -> int:
     return int(text, 16) if text.lower().startswith("0x") else int(text)
 
 
+def coerce_int(value: Any, default: int) -> int:
+    """``to_int`` with a fallback for values of an unexpected shape.
+
+    Used when building CGI form payloads: if the firmware ever reports a
+    field in a shape ``to_int`` cannot handle (e.g. a per-port list where
+    a scalar bitmask is expected), the write degrades to ``default``
+    instead of raising a confusing error mid-toggle.
+    """
+    try:
+        return to_int(value)
+    except (ValueError, TypeError):
+        return default
+
+
+# The switch reports "already logged in" using this word. Word boundaries
+# keep data files that merely contain the word (e.g. a VLAN named
+# "already_x") from being mistaken for a blocked-session alert, and the
+# check is case-insensitive everywhere it is used.
+_BLOCKED_RE = re.compile(r"\balready\b", re.IGNORECASE)
+
+
+def is_blocked_response(text: str) -> bool:
+    """Return True when a response body signals an active management session.
+
+    The GS1200 allows only ONE session; when the web UI (or a stale session)
+    holds it, login responses carry an "already ..." alert.
+    """
+    return _BLOCKED_RE.search(text) is not None
+
+
 def parse_speed_mbps(value: Any) -> int | None:
     """Coerce a parsed JS speed value to Mbps.
 

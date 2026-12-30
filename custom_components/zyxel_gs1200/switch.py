@@ -27,7 +27,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import ZyxelGS1200Coordinator, build_device_info
 from .const import DOMAIN
-from .parsers import num_ports, to_int
+from .parsers import coerce_int, num_ports
 
 
 def _poe_port_count(coordinator: ZyxelGS1200Coordinator) -> int:
@@ -106,7 +106,7 @@ class ZyxelGS1200PortSwitch(CoordinatorEntity, SwitchEntity):
     def _mask(self) -> int:
         """Return the current bitmask for this switch from the coordinator data."""
         port_state = (self.coordinator.data or {}).get("port_state_data.js") or {}
-        return to_int(port_state.get(self._mask_key, 0))
+        return coerce_int(port_state.get(self._mask_key), 0)
 
     @property
     def is_on(self) -> bool:

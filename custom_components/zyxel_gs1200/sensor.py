@@ -300,12 +300,31 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
                     return pvids[self._port_idx]
                 return None
             if self._description.key == "pvids":
-                # Aggregate PVID sensor: return the full list as attributes.
-                return vlan_data.get("pvids", [])
+                # Aggregate PVID sensor: HA states must be primitive, so the
+                # state is a compact string ("1,1,1,...") and the structured
+                # list is exposed via extra_state_attributes instead.
+                pvids = vlan_data.get("pvids", [])
+                if isinstance(pvids, list):
+                    return ",".join(str(p) for p in pvids) if pvids else None
+                return pvids
             if self._description.key == "qvlans":
                 # qvlans: list of [vid, tagged_ports_bitmap, untagged_bitmap]
-                # e.g. ['1', '0xFF', '0x0'] = VLAN 1, ports 1-8 tagged, none untagged.
-                return vlan_data.get("qvlans", [])
+                # e.g. ['1', '0xFF', '0x0'] = VLAN 1, ports 1-8 tagged, none
+                # untagged. State is a compact "vid/tagged/untagged" string;
+                # the raw list goes to extra_state_attributes.
+                qvlans = vlan_data.get("qvlans", [])
+                if isinstance(qvlans, list):
+                    return (
+                        "; ".join(
+                            "/".join(str(cell) for cell in row)
+                            if isinstance(row, list)
+                            else str(row)
+                            for row in qvlans
+                        )
+                        if qvlans
+                        else None
+                    )
+                return qvlans
             return None
 
         if self._data_source == "link" and self._port_idx is not None:
@@ -343,4 +362,12 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
             attrs["firmware_build_date"] = sys_data.get("sys_bld_date")
             attrs["subnet_mask"] = sys_data.get("sys_sbnt_msk")
             attrs["gateway"] = sys_data.get("sys_gateway")
+        if self._data_source == "vlan" and self.coordinator.data:
+            # The aggregate VLAN sensors keep their state primitive (a string);
+            # the structured lists live here as attributes.
+            vlan_data = self.coordinator.data.get("VLAN_1Q_List_data.js", {})
+            if self._description.key == "pvids":
+                attrs["pvids"] = vlan_data.get("pvids", [])
+            elif self._description.key == "qvlans":
+                attrs["qvlans"] = vlan_data.get("qvlans", [])
         return attrs

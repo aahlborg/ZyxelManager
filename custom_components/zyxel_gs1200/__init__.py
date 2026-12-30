@@ -8,7 +8,10 @@ from datetime import timedelta
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+)
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -18,7 +21,12 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
-from .zyxel_api import ZyxelGS1200AuthError, ZyxelGS1200Client, ZyxelGS1200Error
+from .zyxel_api import (
+    ZyxelGS1200AuthError,
+    ZyxelGS1200Client,
+    ZyxelGS1200Error,
+    ZyxelGS1200InvalidAuth,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,6 +62,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         coordinator = ZyxelGS1200Coordinator(hass, client, scan_interval)
         await coordinator.async_config_entry_first_refresh()
+    except ZyxelGS1200InvalidAuth as err:
+        # The switch rejected the password: trigger HA's reauthentication
+        # flow instead of retrying the same credentials forever.
+        await client.async_close()
+        raise ConfigEntryAuthFailed(f"Authentication failed for {host}: {err}") from err
     except ZyxelGS1200Error as err:
         # Don't leak the client's HTTP session; HA retries setup later.
         await client.async_close()
@@ -95,7 +108,13 @@ class ZyxelGS1200Coordinator(DataUpdateCoordinator):
         """Fetch data from the switch."""
         try:
             data = await self.client.async_update()
+        except ZyxelGS1200InvalidAuth as err:
+            # The switch actively rejects the stored password (e.g. it was
+            # changed on the device). Trigger HA's reauthentication flow.
+            raise ConfigEntryAuthFailed(f"Authentication failed: {err}") from err
         except ZyxelGS1200AuthError as err:
+            # Ambiguous failure (e.g. the single management session is held
+            # by the web UI): report a failed update, HA keeps the last data.
             raise UpdateFailed(f"Authentication error: {err}") from err
         except ZyxelGS1200Error as err:
             raise UpdateFailed(f"Error communicating with switch: {err}") from err
