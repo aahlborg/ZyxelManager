@@ -127,7 +127,7 @@ VLAN_SENSORS = {
     "qvlans": SensorDescription(
         key="qvlans",
         name="802.1Q VLANs",
-        icon="mdi:vector-arrange-bring-to-front",
+        icon="mdi:arrange-bring-to-front",
     ),
 }
 
