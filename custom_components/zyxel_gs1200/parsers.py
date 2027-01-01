@@ -149,6 +149,24 @@ def coerce_int_or_none(value: Any) -> int | None:
         return None
 
 
+def bitmask_to_ports(value: Any) -> list[int]:
+    """Expand a port bitmask into a list of 1-based port numbers.
+
+    Bit *i* of the mask corresponds to port *i+1*, the same convention used
+    by the ``portState``/``portPoE`` bitmasks and the per-port entities.
+    Malformed values degrade to an empty list instead of raising, so a
+    firmware revision reporting an unexpected shape cannot break the VLAN
+    attributes.
+    """
+    try:
+        mask = to_int(value)
+    except (ValueError, TypeError):
+        return []
+    if mask < 0:
+        return []
+    return [i + 1 for i in range(mask.bit_length()) if (mask >> i) & 1]
+
+
 # The switch reports "already logged in" using this word. Word boundaries
 # keep data files that merely contain the word (e.g. a VLAN named
 # "already_x") from being mistaken for a blocked-session alert, and the

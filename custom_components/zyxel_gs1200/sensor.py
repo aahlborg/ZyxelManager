@@ -18,7 +18,22 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import ZyxelGS1200Coordinator, build_device_info
 from .const import DOMAIN
-from .parsers import num_ports, parse_speed_mbps
+from .parsers import bitmask_to_ports, num_ports, parse_speed_mbps
+
+
+def _decode_qvlan_row(row: Any) -> Any:
+    """Decode one ``qvlans`` row into a readable dict.
+
+    Rows are ``[vid, tagged_bitmap, untagged_bitmap]``; the bitmaps are
+    expanded to 1-based port-number lists so users don't have to read hex.
+    Rows with an unexpected shape are returned unchanged rather than dropped.
+    """
+    if not isinstance(row, list):
+        return row
+    vid = row[0] if row else None
+    tagged = bitmask_to_ports(row[1]) if len(row) > 1 else []
+    untagged = bitmask_to_ports(row[2]) if len(row) > 2 else []
+    return {"vid": vid, "tagged": tagged, "untagged": untagged}
 
 
 @dataclass
@@ -117,13 +132,11 @@ POE_SENSORS = {
 }
 
 
-# VLAN sensors (from VLAN_1Q_List_data.js)
+# VLAN sensors (from VLAN_1Q_List_data.js). The per-port PVIDs are exposed
+# as individual "Port N PVID" sensors (created per port below); the full
+# PVID list also rides along as an attribute on the 802.1Q sensor, so no
+# separate aggregate PVID entity is needed.
 VLAN_SENSORS = {
-    "pvids": SensorDescription(
-        key="pvids",
-        name="Port VLAN IDs (PVID)",
-        icon="mdi:vector-square",
-    ),
     "qvlans": SensorDescription(
         key="qvlans",
         name="802.1Q VLANs",
@@ -294,31 +307,25 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
             vlan_data = self.coordinator.data.get("VLAN_1Q_List_data.js", {})
             if self._description.key.endswith("_pvid"):
                 # Per-port PVID: pvids is a list of PVID per port (index 8, 9
-                # are the trunk pseudo-ports on the GS1200 and report 0).
+                # are the trunk pseudo-ports on the GS1200 and report 0). The
+                # per-port sensors are the only PVID entities: the aggregate
+                # one was removed because it just duplicated these states
+                # (and leaked the trunk pseudo-ports into its value).
                 pvids = vlan_data.get("pvids", [])
                 if self._port_idx is not None and self._port_idx < len(pvids):
                     return pvids[self._port_idx]
                 return None
-            if self._description.key == "pvids":
-                # Aggregate PVID sensor: HA states must be primitive, so the
-                # state is a compact string ("1,1,1,...") and the structured
-                # list is exposed via extra_state_attributes instead.
-                pvids = vlan_data.get("pvids", [])
-                if isinstance(pvids, list):
-                    return ",".join(str(p) for p in pvids) if pvids else None
-                return pvids
             if self._description.key == "qvlans":
                 # qvlans: list of [vid, tagged_ports_bitmap, untagged_bitmap]
                 # e.g. ['1', '0xFF', '0x0'] = VLAN 1, ports 1-8 tagged, none
-                # untagged. State is a compact "vid/tagged/untagged" string;
-                # the raw list goes to extra_state_attributes.
+                # untagged. HA states must be primitive, so the state is a
+                # comma-separated list of the VLAN IDs ("1,10,20"); the
+                # decoded membership table goes to extra_state_attributes.
                 qvlans = vlan_data.get("qvlans", [])
                 if isinstance(qvlans, list):
                     return (
-                        "; ".join(
-                            "/".join(str(cell) for cell in row)
-                            if isinstance(row, list)
-                            else str(row)
+                        ",".join(
+                            str(row[0]) if isinstance(row, list) and row else str(row)
                             for row in qvlans
                         )
                         if qvlans
@@ -363,11 +370,22 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
             attrs["subnet_mask"] = sys_data.get("sys_sbnt_msk")
             attrs["gateway"] = sys_data.get("sys_gateway")
         if self._data_source == "vlan" and self.coordinator.data:
-            # The aggregate VLAN sensors keep their state primitive (a string);
-            # the structured lists live here as attributes.
+            # The 802.1Q aggregate sensor keeps its state primitive (the VLAN
+            # ID list); the decoded membership table lives here as an
+            # attribute. Bitmaps are decoded to 1-based port numbers so users
+            # don't have to read hex.
             vlan_data = self.coordinator.data.get("VLAN_1Q_List_data.js", {})
-            if self._description.key == "pvids":
+            if self._description.key == "qvlans":
+                # The full per-port PVID list rides along as an attribute (the
+                # dedicated aggregate PVID sensor was removed as redundant with
+                # the per-port PVID entities). It is the raw list the switch
+                # reports: entries past the physical port count are the
+                # GS1200's trunk pseudo-ports (index 8, 9 on an 8-port model).
                 attrs["pvids"] = vlan_data.get("pvids", [])
-            elif self._description.key == "qvlans":
-                attrs["qvlans"] = vlan_data.get("qvlans", [])
+                qvlans = vlan_data.get("qvlans", [])
+                attrs["qvlans"] = (
+                    [_decode_qvlan_row(row) for row in qvlans]
+                    if isinstance(qvlans, list)
+                    else qvlans
+                )
         return attrs

@@ -82,7 +82,9 @@ tests can import it standalone. Keep it that way.
   RX(Pkts) = columns 6 + 7 + 8 + 10 (cumulative since last switch reboot;
   columns 0/4 are fixed constants `65432`/`256`).
 - **Port bitmasks**: bit *i* of `portState`/`portPoE` corresponds to port
-  *i+1* (`coerce_int` degrades malformed values instead of raising).
+  *i+1* (`coerce_int` degrades malformed values instead of raising). The same
+  layout is expanded to 1-based port lists by `bitmask_to_ports` for the
+  aggregate VLAN sensor's `qvlans` attribute, so users never see hex bitmaps.
 - **PoE-capable ports**: detected from `port_power` in `poe_data.js` / the
   `portPoE` bitmask in `port_state_data.js`; on GS1200 HP models these are
   ports 1–4. Non-PoE models get no PoE switches.
@@ -108,6 +110,7 @@ logic to drift. They verify:
 - Speed parsing handles quoted strings (`"1000 Mbps Full"`), bare numbers, and garbage
 - Port-count detection (`Max_port`/`Max_Port`) drives entity creation on 5- and 8-port models
 - Bitmask coercion (`coerce_int`) and the per-port bitmask layout (bit *i* = port *i+1*)
+- Bitmask-to-port-list expansion (`bitmask_to_ports`) used for the VLAN table attributes
 - The word-boundary "already logged in" session-blocked marker
 
 Note: `homeassistant` is NOT installed in the development environment — only

@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "custom_components", "zyxel_gs1200"))
 
 from parsers import (
+    bitmask_to_ports,
     coerce_int,
     coerce_int_or_none,
     encrypt_password,
@@ -266,6 +267,32 @@ def test_coerce_int_or_none():
     print("✓ coerce_int_or_none test passed")
 
 
+def test_bitmask_to_ports():
+    """Test the bitmask -> 1-based port list expansion (bit i = port i+1)."""
+    # All eight ports of a GS1200-8: quoted string, bare int and hex all
+    # coerce the same way (the firmware's quoting is inconsistent).
+    assert bitmask_to_ports("255") == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert bitmask_to_ports(255) == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert bitmask_to_ports("0xFF") == [1, 2, 3, 4, 5, 6, 7, 8]
+
+    # Zero means "no ports", not an error.
+    assert bitmask_to_ports("0") == []
+    assert bitmask_to_ports(0) == []
+
+    # Single and scattered bits: bit 2 is port 3, bits 0+3 are ports 1+4.
+    assert bitmask_to_ports(4) == [3]
+    assert bitmask_to_ports(9) == [1, 4]
+
+    # Malformed shapes degrade to [] instead of raising, so an unexpected
+    # firmware revision cannot break the VLAN sensor attributes.
+    assert bitmask_to_ports(None) == []
+    assert bitmask_to_ports("junk") == []
+    assert bitmask_to_ports(["1", "0"]) == []
+    assert bitmask_to_ports(-1) == []
+
+    print("✓ bitmask_to_ports test passed")
+
+
 def test_is_blocked_response():
     """Test the word-boundary blocked-session marker."""
     # The real alert wording matches.
@@ -317,6 +344,7 @@ def main():
     test_coerce_int()
     test_coerce_int_or_none()
     test_port_bitmask_layout()
+    test_bitmask_to_ports()
     test_num_ports_detection()
     test_is_blocked_response()
     test_speed_parsing()
