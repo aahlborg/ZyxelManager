@@ -136,6 +136,19 @@ def coerce_int(value: Any, default: int) -> int:
         return default
 
 
+def coerce_int_or_none(value: Any) -> int | None:
+    """``to_int`` returning ``None`` for values of an unexpected shape.
+
+    Used where guessing a default would be actively harmful — e.g. the PoE
+    bitmask: degrading to 0 would post a mask that silently disables PoE on
+    every port. Callers omit the field from the write instead.
+    """
+    try:
+        return to_int(value)
+    except (ValueError, TypeError):
+        return None
+
+
 # The switch reports "already logged in" using this word. Word boundaries
 # keep data files that merely contain the word (e.g. a VLAN named
 # "already_x") from being mistaken for a blocked-session alert, and the

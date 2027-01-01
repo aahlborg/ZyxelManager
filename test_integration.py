@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "custom_components", 
 
 from parsers import (
     coerce_int,
+    coerce_int_or_none,
     encrypt_password,
     is_blocked_response,
     num_ports,
@@ -243,6 +244,28 @@ def test_coerce_int():
     print("✓ coerce_int test passed")
 
 
+def test_coerce_int_or_none():
+    """Test the None-returning coercion used where guessing is harmful.
+
+    coerce_int_or_none is used for the PoE bitmask: degrading to 0 would
+    post a mask that silently disables PoE on every port, so an unexpected
+    shape must surface as None (and the caller fails loudly) instead.
+    """
+    # Normal shapes coerce as before.
+    assert coerce_int_or_none("255") == 255
+    assert coerce_int_or_none(255) == 255
+    assert coerce_int_or_none("0xFF") == 255
+    assert coerce_int_or_none(" 15 ") == 15
+
+    # Unexpected shapes return None instead of a guessed default.
+    assert coerce_int_or_none(["1", "0"]) is None
+    assert coerce_int_or_none(None) is None
+    assert coerce_int_or_none("junk") is None
+    assert coerce_int_or_none("") is None
+
+    print("✓ coerce_int_or_none test passed")
+
+
 def test_is_blocked_response():
     """Test the word-boundary blocked-session marker."""
     # The real alert wording matches.
@@ -292,6 +315,7 @@ def main():
     test_port_state_data_parsing()
     test_to_int_coercion()
     test_coerce_int()
+    test_coerce_int_or_none()
     test_port_bitmask_layout()
     test_num_ports_detection()
     test_is_blocked_response()

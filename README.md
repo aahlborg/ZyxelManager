@@ -14,6 +14,8 @@ Home Assistant custom integration for reading statistics from — and controllin
 
 ## Installation
 
+Requires Home Assistant 2025.12 or newer (enforced by HACS; manual installs on older versions are not supported).
+
 ### Via HACS (recommended)
 
 1. Install [HACS](https://hacs.xyz/)

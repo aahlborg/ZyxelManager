@@ -79,7 +79,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except Exception:
+        # Platform setup failed: remove the coordinator and close the
+        # client instead of leaking the HTTP session; HA retries the
+        # entry setup later.
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+        await client.async_close()
+        raise
+
     return True
 
 

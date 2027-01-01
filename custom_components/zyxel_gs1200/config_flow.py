@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
@@ -70,11 +71,8 @@ class ZyxelGS1200ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def async_step_reauth(self, entry_data: Any = None) -> FlowResult:
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> FlowResult:
         """Perform reauth upon an API authentication error."""
-        self._reauth_host: str | None = None
-        if isinstance(entry_data, dict):
-            self._reauth_host = entry_data.get(CONF_HOST)
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
@@ -82,66 +80,39 @@ class ZyxelGS1200ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> FlowResult:
         """Ask for a new password after the switch rejected the stored one."""
         errors: dict[str, str] = {}
-        entry = self._reauth_entry()
 
         if user_input is not None:
             password = user_input[CONF_PASSWORD]
-            if entry is None:
-                errors["base"] = "unknown"
+            entry = self._get_reauth_entry()
+            host = entry.data.get(CONF_HOST, "")
+            client = ZyxelGS1200Client(host, password)
+            try:
+                await client.login()
+                await client.logout()
+            except ZyxelGS1200InvalidAuth:
+                errors["base"] = "invalid_auth"
+            except ZyxelGS1200Error as err:
+                _LOGGER.error("Reauth login failed for %s: %s", host, err)
+                errors["base"] = "cannot_connect"
             else:
-                host = entry.data.get(CONF_HOST, "")
-                client = ZyxelGS1200Client(host, password)
-                try:
-                    await client.login()
-                    await client.logout()
-                except ZyxelGS1200InvalidAuth:
-                    errors["base"] = "invalid_auth"
-                except ZyxelGS1200Error as err:
-                    _LOGGER.error(
-                        "Reauth login failed for %s: %s", host, err
-                    )
-                    errors["base"] = "cannot_connect"
-                else:
-                    # Update the existing entry (never create a new one in a
-                    # reauth flow) and reload it so the coordinator picks up
-                    # the new password.
-                    self.hass.config_entries.async_update_entry(
-                        entry, data={**entry.data, CONF_PASSWORD: password}
-                    )
-                    await self.hass.config_entries.async_reload(entry.entry_id)
-                    return self.async_abort(reason="reauth_successful")
-                finally:
-                    await client.async_close()
+                # Update the existing entry (never create a new one in a
+                # reauth flow) and reload it so the coordinator picks up
+                # the new password. The helper schedules the reload as a
+                # task (cancelling any pending setup retry first) instead
+                # of awaiting it inline, which would abort this very flow
+                # via core's _abort_reauth_flows while we are still in it.
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates={CONF_PASSWORD: password},
+                )
+            finally:
+                await client.async_close()
 
         return self.async_show_form(
             step_id="reauth_confirm",
             data_schema=vol.Schema({vol.Required(CONF_PASSWORD): str}),
             errors=errors,
         )
-
-    def _reauth_entry(self):
-        """Find the config entry that needs reauthentication."""
-        getter = getattr(self, "_get_reauth_entry", None)
-        if getter is not None:
-            return getter()
-        # Fallback for older HA versions: the reauth flow context carries the
-        # entry id; failing that, match by unique id (the host), or by
-        # elimination when only one entry is configured.
-        context = getattr(self, "context", None) or {}
-        entry_id = context.get("entry_id")
-        if entry_id:
-            entry = self.hass.config_entries.async_get_entry(entry_id)
-            if entry is not None:
-                return entry
-        entries = self.hass.config_entries.async_entries(DOMAIN)
-        host = getattr(self, "_reauth_host", None)
-        if host:
-            for entry in entries:
-                if entry.unique_id == host:
-                    return entry
-        if len(entries) == 1:
-            return entries[0]
-        return None
 
     @staticmethod
     def async_get_options_flow(config_entry):

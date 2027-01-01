@@ -31,6 +31,7 @@ import yarl
 from .const import DATA_FILES
 from .parsers import (
     coerce_int,
+    coerce_int_or_none,
     encrypt_password,
     is_blocked_response,
     parse_js_vars,
@@ -90,6 +91,9 @@ class ZyxelGS1200Client:
         self._max_retries = max_retries
         self._retry_delay = retry_delay
         self._token: str | None = None
+        # Set once the legacy-firmware login path has been taken, so the
+        # warning is logged once per client instead of on every poll cycle.
+        self._legacy_login_warned = False
         self._base_url = f"http://{host}"
         # The switch allows only ONE management session. Serialise every
         # login/fetch/write cycle so that polling and switch commands never
@@ -229,7 +233,15 @@ class ZyxelGS1200Client:
 
             # 3. Legacy firmware: no token cookie, no failure markers -> OK.
             self._token = "legacy"
-            _LOGGER.debug("Logged in to %s (legacy firmware assumed)", self._host)
+            if not self._legacy_login_warned:
+                self._legacy_login_warned = True
+                _LOGGER.warning(
+                    "Login to %s returned no token cookie: assuming legacy "
+                    "firmware that only signals failure via response body. "
+                    "If no statistics arrive, the firmware may have changed "
+                    "its login response wording.",
+                    self._host,
+                )
             return
 
         raise ZyxelGS1200AuthError(
@@ -295,12 +307,21 @@ class ZyxelGS1200Client:
                     state = self._set_bit(state, port_idx, enabled)
 
                 # PoE mask. Only present on PoE-capable models; pass the
-                # current value through when only the state changes.
+                # current value through when only the state changes. Never
+                # guess the mask: if a PoE change was requested but the
+                # current mask is missing or uninterpretable, fail loudly
+                # instead of posting a mask built from 0, which would
+                # silently disable PoE on every other port.
                 poe_mask: int | None = None
                 if "portPoE" in current:
-                    poe_mask = coerce_int(current["portPoE"], 0)
+                    poe_mask = coerce_int_or_none(current["portPoE"])
                 if poe is not None:
-                    poe_mask = self._set_bit(poe_mask or 0, port_idx, poe)
+                    if poe_mask is None:
+                        raise ZyxelGS1200Error(
+                            f"Cannot change PoE on port {port_idx + 1}: the "
+                            "switch reported no readable portPoE mask"
+                        )
+                    poe_mask = self._set_bit(poe_mask, port_idx, poe)
 
                 # Preserve the fields we are NOT changing — but only when the
                 # switch actually reported them. Guessing (e.g. posting 0 for
