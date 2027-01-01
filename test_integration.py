@@ -17,6 +17,7 @@ from parsers import (
     bitmask_to_ports,
     coerce_int,
     coerce_int_or_none,
+    decode_qvlan_row,
     encrypt_password,
     is_blocked_response,
     num_ports,
@@ -293,6 +294,54 @@ def test_bitmask_to_ports():
     print("✓ bitmask_to_ports test passed")
 
 
+def test_decode_qvlan_row():
+    """Test the 802.1Q row decoding against a real-hardware observation.
+
+    The firmware's qvlans rows are [vid, member_bitmap, tagged_bitmap] —
+    NOT [vid, tagged, untagged]. Confirmed on a GS1200-8 configured with
+    VLAN 1 (all ports untagged members) and VLAN 5 (tagged members on
+    ports 1+8 only): under the tagged/untagged reading, VLAN 5 would list
+    the same ports in both columns, which is semantically impossible.
+    """
+    # VLAN 1: all 8 ports are members, none tagged -> all untagged.
+    assert decode_qvlan_row(["1", "0xFF", "0x0"]) == {
+        "vid": "1",
+        "members": [1, 2, 3, 4, 5, 6, 7, 8],
+        "tagged": [],
+        "untagged": [1, 2, 3, 4, 5, 6, 7, 8],
+    }
+    # VLAN 5: ports 1+8 are members and both are tagged -> no untagged.
+    # (ports 1 and 8 = bits 0 and 7 -> 0x81)
+    assert decode_qvlan_row(["5", "0x81", "0x81"]) == {
+        "vid": "5",
+        "members": [1, 8],
+        "tagged": [1, 8],
+        "untagged": [],
+    }
+    # Bare-number variants (unquoted firmware revisions) decode the same.
+    assert decode_qvlan_row([1, 255, 0])["untagged"] == [1, 2, 3, 4, 5, 6, 7, 8]
+    # A mixed row: members 1-4, tagged 2-3 -> untagged 1 and 4.
+    assert decode_qvlan_row([10, 0x0F, 0x06])["untagged"] == [1, 4]
+
+    # Malformed shapes degrade gracefully instead of raising.
+    assert decode_qvlan_row("junk") == "junk"
+    assert decode_qvlan_row([]) == {"vid": None, "members": [], "tagged": [], "untagged": []}
+    assert decode_qvlan_row(["5", "junk", "junk"]) == {
+        "vid": "5",
+        "members": [],
+        "tagged": [],
+        "untagged": [],
+    }
+    assert decode_qvlan_row(["5", "0x81"]) == {
+        "vid": "5",
+        "members": [1, 8],
+        "tagged": [],
+        "untagged": [1, 8],
+    }
+
+    print("✓ decode_qvlan_row test passed")
+
+
 def test_is_blocked_response():
     """Test the word-boundary blocked-session marker."""
     # The real alert wording matches.
@@ -345,6 +394,7 @@ def main():
     test_coerce_int_or_none()
     test_port_bitmask_layout()
     test_bitmask_to_ports()
+    test_decode_qvlan_row()
     test_num_ports_detection()
     test_is_blocked_response()
     test_speed_parsing()

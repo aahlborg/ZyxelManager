@@ -7,7 +7,7 @@ Home Assistant custom integration for reading statistics from — and controllin
 - **System sensors**: device name, firmware version, MAC address, IP address, uptime, loop protection status
 - **PoE sensors**: total power budget and total power draw
 - **Per-port sensors**: link status, speed, received packets, transmitted packets
-- **VLAN sensors**: per-port PVID and the 802.1Q VLAN table (tagged/untagged membership decoded from hex bitmaps to readable port-number lists in the sensor attributes)
+- **VLAN sensors**: per-port PVID and the 802.1Q VLAN table (membership decoded from hex bitmaps to readable port-number lists — `members`/`tagged`/`untagged` per VLAN — in the sensor attributes)
 - **Per-port switches**: enable/disable a port's network access, and enable/disable PoE delivery on PoE-capable ports
 - Config flow (UI-based setup, no YAML required)
 - Automatic polling with configurable interval

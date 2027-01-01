@@ -18,22 +18,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import ZyxelGS1200Coordinator, build_device_info
 from .const import DOMAIN
-from .parsers import bitmask_to_ports, num_ports, parse_speed_mbps
-
-
-def _decode_qvlan_row(row: Any) -> Any:
-    """Decode one ``qvlans`` row into a readable dict.
-
-    Rows are ``[vid, tagged_bitmap, untagged_bitmap]``; the bitmaps are
-    expanded to 1-based port-number lists so users don't have to read hex.
-    Rows with an unexpected shape are returned unchanged rather than dropped.
-    """
-    if not isinstance(row, list):
-        return row
-    vid = row[0] if row else None
-    tagged = bitmask_to_ports(row[1]) if len(row) > 1 else []
-    untagged = bitmask_to_ports(row[2]) if len(row) > 2 else []
-    return {"vid": vid, "tagged": tagged, "untagged": untagged}
+from .parsers import decode_qvlan_row, num_ports, parse_speed_mbps
 
 
 @dataclass
@@ -316,11 +301,12 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
                     return pvids[self._port_idx]
                 return None
             if self._description.key == "qvlans":
-                # qvlans: list of [vid, tagged_ports_bitmap, untagged_bitmap]
-                # e.g. ['1', '0xFF', '0x0'] = VLAN 1, ports 1-8 tagged, none
-                # untagged. HA states must be primitive, so the state is a
-                # comma-separated list of the VLAN IDs ("1,10,20"); the
-                # decoded membership table goes to extra_state_attributes.
+                # qvlans: list of [vid, member_bitmap, tagged_bitmap] — see
+                # decode_qvlan_row() in parsers.py for why the second mask is
+                # "tagged members", not "untagged". HA states must be
+                # primitive, so the state is a comma-separated list of the
+                # VLAN IDs ("1,5"); the decoded membership table goes to
+                # extra_state_attributes.
                 qvlans = vlan_data.get("qvlans", [])
                 if isinstance(qvlans, list):
                     return (
@@ -384,7 +370,7 @@ class ZyxelGS1200Sensor(CoordinatorEntity, SensorEntity):
                 attrs["pvids"] = vlan_data.get("pvids", [])
                 qvlans = vlan_data.get("qvlans", [])
                 attrs["qvlans"] = (
-                    [_decode_qvlan_row(row) for row in qvlans]
+                    [decode_qvlan_row(row) for row in qvlans]
                     if isinstance(qvlans, list)
                     else qvlans
                 )

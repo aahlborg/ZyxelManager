@@ -81,10 +81,15 @@ tests can import it standalone. Keep it that way.
   bytes. Following the switch's own web UI logic: TX(Pkts) = columns 1 + 2 + 3,
   RX(Pkts) = columns 6 + 7 + 8 + 10 (cumulative since last switch reboot;
   columns 0/4 are fixed constants `65432`/`256`).
+- **802.1Q table columns**: `VLAN_1Q_List_data.js` reports `qvlans` rows as
+  `[vid, member_bitmap, tagged_bitmap]` — *not* `[vid, tagged, untagged]`.
+  Untagged membership is `members - tagged`, computed by `decode_qvlan_row`.
+  Confirmed on real hardware: under the tagged/untagged reading, a VLAN with
+  tagged members on ports 1+8 lists the same ports in both columns, which is
+  semantically impossible. Bit *i* = port *i+1* throughout.
 - **Port bitmasks**: bit *i* of `portState`/`portPoE` corresponds to port
   *i+1* (`coerce_int` degrades malformed values instead of raising). The same
-  layout is expanded to 1-based port lists by `bitmask_to_ports` for the
-  aggregate VLAN sensor's `qvlans` attribute, so users never see hex bitmaps.
+  layout is expanded to 1-based port lists by `bitmask_to_ports`.
 - **PoE-capable ports**: detected from `port_power` in `poe_data.js` / the
   `portPoE` bitmask in `port_state_data.js`; on GS1200 HP models these are
   ports 1–4. Non-PoE models get no PoE switches.
@@ -111,6 +116,8 @@ logic to drift. They verify:
 - Port-count detection (`Max_port`/`Max_Port`) drives entity creation on 5- and 8-port models
 - Bitmask coercion (`coerce_int`) and the per-port bitmask layout (bit *i* = port *i+1*)
 - Bitmask-to-port-list expansion (`bitmask_to_ports`) used for the VLAN table attributes
+- 802.1Q table row decoding (`decode_qvlan_row`), including the corrected
+  `[vid, member_bitmap, tagged_bitmap]` column layout
 - The word-boundary "already logged in" session-blocked marker
 
 Note: `homeassistant` is NOT installed in the development environment — only

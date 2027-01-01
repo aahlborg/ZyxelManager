@@ -167,6 +167,31 @@ def bitmask_to_ports(value: Any) -> list[int]:
     return [i + 1 for i in range(mask.bit_length()) if (mask >> i) & 1]
 
 
+def decode_qvlan_row(row: Any) -> Any:
+    """Decode one ``qvlans`` row into readable membership lists.
+
+    The firmware's 802.1Q table rows are ``[vid, member_bitmap,
+    tagged_bitmap]`` — *not* ``[vid, tagged, untagged]``. The first mask
+    lists every port that is a member of the VLAN; the second lists which
+    of those members send tagged frames. Untagged membership is therefore
+    ``members - tagged``.
+
+    Confirmed against real hardware (VLAN 1 with all ports untagged, VLAN 5
+    tagged on ports 1+8 only): under the tagged/untagged reading, VLAN 5
+    would list the same ports in both columns, which is semantically
+    impossible — a port cannot be both tagged and untagged in one VLAN.
+    Rows with an unexpected shape are returned unchanged rather than dropped.
+    """
+    if not isinstance(row, list):
+        return row
+    vid = row[0] if row else None
+    members = bitmask_to_ports(row[1]) if len(row) > 1 else []
+    tagged = bitmask_to_ports(row[2]) if len(row) > 2 else []
+    tagged_set = set(tagged)
+    untagged = [port for port in members if port not in tagged_set]
+    return {"vid": vid, "members": members, "tagged": tagged, "untagged": untagged}
+
+
 # The switch reports "already logged in" using this word. Word boundaries
 # keep data files that merely contain the word (e.g. a VLAN named
 # "already_x") from being mistaken for a blocked-session alert, and the
