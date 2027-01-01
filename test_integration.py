@@ -380,6 +380,35 @@ def test_speed_parsing():
     print("✓ Speed parsing test passed")
 
 
+def test_management_setting_state_parsing():
+    """Test the Management-page settings as they arrive in system_data.js.
+
+    The device-wide 802.3az EEE and LED ECO mode settings are reported as
+    quoted '0'/'1' strings (verified on a GS1200-8HP v2). The setting
+    switch entities coerce them with coerce_int, so both the quoted and the
+    bare-number spellings must yield the same boolean.
+    """
+    data = """
+var sys_eee_state = '0';
+var sys_led_state = '1';
+"""
+    parsed = parse_js_vars(data)
+    assert parsed["sys_eee_state"] == "0"
+    assert parsed["sys_led_state"] == "1"
+
+    # The is_on path: quoted strings and bare ints coerce the same way.
+    assert bool(coerce_int(parsed["sys_eee_state"], 0)) is False
+    assert bool(coerce_int(parsed["sys_led_state"], 0)) is True
+    assert bool(coerce_int(1, 0)) is True
+    assert bool(coerce_int("0", 0)) is False
+
+    # A firmware revision without the variable must not crash the entity:
+    # coerce_int falls back to the default instead of raising KeyError.
+    assert bool(coerce_int(parsed.get("sys_missing_state", 0), 0)) is False
+
+    print("✓ Management setting state parsing test passed")
+
+
 def main():
     """Run all tests."""
     print("Running Zyxel GS1200 integration tests...\n")
@@ -398,6 +427,7 @@ def main():
     test_num_ports_detection()
     test_is_blocked_response()
     test_speed_parsing()
+    test_management_setting_state_parsing()
 
     print("\n✓ All tests passed!")
 

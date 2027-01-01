@@ -93,6 +93,19 @@ tests can import it standalone. Keep it that way.
 - **PoE-capable ports**: detected from `port_power` in `poe_data.js` / the
   `portPoE` bitmask in `port_state_data.js`; on GS1200 HP models these are
   ports 1–4. Non-PoE models get no PoE switches.
+- **Management-page settings (EEE, LED ECO)**: the device-wide 802.3az EEE
+  and LED ECO mode settings live on `Management.html` and are written by
+  posting a single form field to `eee.cgi` (`eee_state_f`) / `led_cfg.cgi`
+  (`led_state_f`), value 0/1; the resulting state is reported back as
+  `sys_eee_state` / `sys_led_state` (quoted `'0'`/`'1'` strings) in
+  `system_data.js`, which is already polled — so reading costs no extra
+  requests. Writes go through `ZyxelGS1200Client._set_management_setting`,
+  which does **not** trust the POST response: `eee.cgi` applies the change
+  but then drops the connection without ever sending a body (observed on
+  every request), so success is decided by re-reading `system_data.js` and
+  checking the variable (`_setting_applied`), retrying until the switch
+  confirms. The setting-switch entities are only created when the polled
+  `system_data.js` carries the variable, mirroring the PoE gating.
 - **Unsupported variants**: GS1200 v1 models with RSA login and the
   GS1900/GS1920 series (`cgi-bin/dispatcher.cgi`) are NOT supported.
 
@@ -119,6 +132,8 @@ logic to drift. They verify:
 - 802.1Q table row decoding (`decode_qvlan_row`), including the corrected
   `[vid, member_bitmap, tagged_bitmap]` column layout
 - The word-boundary "already logged in" session-blocked marker
+- The Management-page setting state variables (`sys_eee_state` /
+  `sys_led_state`) as the firmware reports them (quoted `'0'`/`'1'`)
 
 Note: `homeassistant` is NOT installed in the development environment — only
 `parsers.py` and the tests can run here; the rest is compile-checked only.

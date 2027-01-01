@@ -40,6 +40,20 @@ from .parsers import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Device-wide settings from the Management page: name -> (CGI endpoint the
+# web UI posts to, the single form field that form carries, the
+# ``system_data.js`` variable that reports the resulting state). Verified on
+# a GS1200-8HP v2 (V2.00(ABMF.x)C0): posting the field applies the change
+# immediately and the value shows up in the polled system_data.js. Note that
+# ``eee.cgi`` applies the change but never sends a response body (it drops
+# the connection), so writes must be verified by re-reading the state file
+# rather than by trusting the HTTP response — see
+# ``ZyxelGS1200Client._set_management_setting``.
+_MANAGEMENT_SETTINGS = {
+    "eee": ("/eee.cgi", "eee_state_f", "sys_eee_state"),
+    "led_eco": ("/led_cfg.cgi", "led_state_f", "sys_led_state"),
+}
+
 
 def _form_body(payload: dict) -> str:
     """URL-encode a form payload the way the switch's web UI submits it."""
@@ -357,6 +371,76 @@ class ZyxelGS1200Client:
                 )
             finally:
                 await self.logout()
+
+    async def async_set_eee(self, enabled: bool) -> None:
+        """Enable or disable IEEE 802.3az Energy Efficient Ethernet.
+
+        The device-wide setting from the switch's Management page; the state
+        is reported back in ``system_data.js`` (``sys_eee_state``).
+        """
+        await self._set_management_setting("eee", int(enabled))
+
+    async def async_set_led_eco(self, enabled: bool) -> None:
+        """Enable or disable the LED ECO mode.
+
+        The device-wide setting from the switch's Management page; the state
+        is reported back in ``system_data.js`` (``sys_led_state``).
+        """
+        await self._set_management_setting("led_eco", int(enabled))
+
+    async def _set_management_setting(self, name: str, value: int) -> None:
+        """Apply one of the Management-page device settings, verifying it.
+
+        The write endpoint takes a single form field (``<setting>_state_f``
+        = 0/1), the same form the web UI's Management page submits. The web
+        server is flaky enough that an endpoint can apply the change and then
+        drop the connection without sending any response (``eee.cgi`` does
+        this on every request), so the POST response is not trusted: success
+        is decided by re-reading ``system_data.js`` and checking that the
+        reported value matches. The write is retried until the switch
+        confirms it, or until the attempts run out.
+        """
+        path, field, state_key = _MANAGEMENT_SETTINGS[name]
+        async with self._session_lock:
+            await self.login()
+            try:
+                for attempt in range(self._max_retries):
+                    try:
+                        await self._request(
+                            path, data=_form_body({field: value}), attempts=1
+                        )
+                    except ZyxelGS1200Error as err:
+                        # The server may drop the connection after applying
+                        # the change; the verification read decides success.
+                        _LOGGER.debug(
+                            "Write to %s failed (attempt %d): %s",
+                            path,
+                            attempt + 1,
+                            err,
+                        )
+                    if await self._setting_applied(state_key, value):
+                        _LOGGER.debug(
+                            "Setting %s=%d applied on %s", name, value, self._host
+                        )
+                        return
+                    await asyncio.sleep(self._retry_delay)
+                raise ZyxelGS1200Error(
+                    f"Setting '{name}' did not take effect on {self._host}: the "
+                    f"switch kept reporting the old value after "
+                    f"{self._max_retries} attempts"
+                )
+            finally:
+                await self.logout()
+
+    async def _setting_applied(self, state_key: str, value: int) -> bool:
+        """Return True when ``system_data.js`` reports the expected value."""
+        current = await self._fetch_data_file("system_data.js")
+        if current is None:
+            return False
+        # The setting variables arrive as quoted strings ('0'/'1'); coerce_int
+        # tolerates either shape. A missing key coerces to -1, which can never
+        # equal the 0/1 being written, so it counts as "not applied".
+        return coerce_int(current.get(state_key, -1), -1) == value
 
     @staticmethod
     def _session_lost(text: str) -> bool:

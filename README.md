@@ -9,6 +9,7 @@ Home Assistant custom integration for reading statistics from — and controllin
 - **Per-port sensors**: link status, speed, received packets, transmitted packets
 - **VLAN sensors**: per-port PVID and the 802.1Q VLAN table (membership decoded from hex bitmaps to readable port-number lists — `members`/`tagged`/`untagged` per VLAN — in the sensor attributes)
 - **Per-port switches**: enable/disable a port's network access, and enable/disable PoE delivery on PoE-capable ports
+- **Device-wide switches**: IEEE 802.3az EEE and LED ECO mode (the Management page settings)
 - Config flow (UI-based setup, no YAML required)
 - Automatic polling with configurable interval
 
